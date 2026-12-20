@@ -90,7 +90,8 @@ def generate(seed: int = C.SEED) -> dict[str, pd.DataFrame]:
                 our_unit = our_base[r.sku] / r.pack_size
                 rel = min(1.4, max(0.7, our_unit / float(min_comp_unit.loc[(r.sku, d)])))
                 weekday = 1.25 if d.weekday() >= 5 else 1.0
-                demand = rng.poisson(base * weekday * rel ** C.TRUE_ELASTICITY[r.category])
+                elasticity = C.TRUE_ELASTICITY[r.category] * (C.KVI_ELASTICITY_MULTIPLIER if r.is_kvi else 1.0)
+                demand = rng.poisson(base * weekday * rel ** elasticity)
                 units = int(min(demand, on_hand))
                 on_hand -= units
                 sales_rows.append({"sku": r.sku, "store_id": st_id, "sales_date": d,

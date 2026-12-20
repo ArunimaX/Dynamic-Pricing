@@ -10,6 +10,8 @@ response option   = a candidate new shelf price: HOLD, MATCH (their unit price o
                     BEAT (a little below MATCH)
 expected units    = recent units/day * horizon * (new price / current price) ** elasticity
 gross margin      = units * (new price - unit cost)
+                    + extra units vs HOLD * halo margin  (KVI basket halo: margin on OTHER items
+                      an extra KVI shopper buys; 0 for non-KVIs; a policy assumption)
 Uncertainty: elasticity is drawn 1,000 times from Normal(mean, sd) with a fixed seed
 (Monte Carlo); P10/P50/P90 are the 10th/50th/90th percentiles of the results.
 """
@@ -87,7 +89,8 @@ def response_options(*, our_price: Decimal, our_pack: Decimal, cost: Decimal,
                      competitor_price: Decimal, competitor_pack: Decimal,
                      baseline_units_per_day: float, elasticity_mean: float, elasticity_sd: float,
                      horizon_days: int = 28, beat_pct: Decimal = Decimal("2"),
-                     draws: int = 1000, seed: int = 42) -> list[OptionImpact]:
+                     draws: int = 1000, seed: int = 42,
+                     halo_margin_per_extra_unit: Decimal = Decimal("0")) -> list[OptionImpact]:
     """Simulate HOLD / MATCH / BEAT. Same elasticity draws for every option, so the
     options are compared fairly (common random numbers)."""
     our_price, cost = D(our_price), D(cost)
@@ -116,7 +119,8 @@ def response_options(*, our_price: Decimal, our_pack: Decimal, cost: Decimal,
             margin_pct=((price - cost) / price * 100).quantize(PENNY, ROUND_HALF_UP),
             units=_pcts(units),
             revenue=_pcts(units * float(price)),
-            gross_margin=_pcts(units * float(price - cost)),
+            gross_margin=_pcts(units * float(price - cost)
+                               + (units - base_units) * float(D(halo_margin_per_extra_unit))),
         ))
     return results
 

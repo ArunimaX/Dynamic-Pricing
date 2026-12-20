@@ -171,3 +171,12 @@ def test_low_margin_makes_hold_win_even_with_high_elasticity():
 
 def test_confidence_bounds_and_ordering():
     assert 0.5 <= confidence(0, Dec("0")) <= confidence(3, Dec("8")) <= confidence(10, Dec("30")) <= 0.95
+
+
+def test_kvi_halo_adds_margin_only_for_extra_units():
+    no_halo = {o.name: o for o in _opts()}
+    halo = {o.name: o for o in _opts(halo_margin_per_extra_unit=Dec("0.30"))}
+    assert halo["HOLD"].gross_margin == no_halo["HOLD"].gross_margin           # no extra units, no halo
+    extra_units = no_halo["MATCH"].units[1] - no_halo["HOLD"].units[1]
+    assert float(halo["MATCH"].gross_margin[1]) == pytest.approx(
+        float(no_halo["MATCH"].gross_margin[1] + extra_units * Dec("0.30")), abs=0.05)

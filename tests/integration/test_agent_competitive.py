@@ -1,0 +1,66 @@
+"""The LangGraph agent end to end against the test database."""
+from datetime import date
+
+import pytest
+from sqlalchemy import text
+
+from agents.competitive.graph import run
+from infra import audit
+from infra.db import get_engine
+
+pytestmark = pytest.mark.integration
+AS_OF = date(2026, 11, 29)
+
+
+@pytest.fixture(scope="module")
+def first_run(seeded_db):
+    with get_engine(seeded_db).begin() as conn:
+        conn.execute(text("TRUNCATE recs.recommendation CASCADE"))
+    return run(AS_OF, db_url=seeded_db)
+
+
+def test_agent_emits_typed_recommendations(first_run):
+    assert first_run["emitted"], "expected at least one recommendation"
+    assert not first_run["errors"]
+    assert len(first_run["emitted"]) == len(first_run["recommendations"])
+
+
+def test_injected_undercuts_are_detected(first_run):
+    scopes = {r.scope["sku"] for r in first_run["recommendations"]}
+    assert {"OIL-001", "SNK-004"} <= scopes            # planted -8% / -10% discounter shocks
+
+
+def test_short_promo_not_flagged_as_persistent(first_run):
+    flagged = {(r.scope["sku"], r.scope["competitor_id"]) for r in first_run["recommendations"]}
+    assert ("OIL-004", "DISC") not in flagged          # 2-day promo, long over
+
+
+def test_unit_price_normalisation_used(first_run):
+    oil2 = next(r for r in first_run["recommendations"] if r.scope["sku"] == "OIL-002")
+    assert oil2.proposal["competitor_pack"] == "1.800" and oil2.proposal["gap_pct"] == "10.08"
+
+
+def test_everything_stored_is_an_estimate_with_evidence(seeded_db, first_run):
+    with get_engine(seeded_db).connect() as conn:
+        kinds = conn.execute(text("SELECT DISTINCT kind FROM recs.impact")).scalars().all()
+        no_evidence = conn.execute(text(
+            "SELECT count(*) FROM recs.recommendation WHERE jsonb_array_length(evidence) = 0")).scalar()
+    assert kinds == ["ESTIMATE"]
+    assert no_evidence == 0
+
+
+def test_rerun_is_idempotent(seeded_db, first_run):
+    again = run(AS_OF, db_url=seeded_db)
+    assert again["emitted"] == []
+    assert again["skipped_duplicates"] == len(first_run["emitted"])
+
+
+def test_audit_chain_valid_after_agent(seeded_db, first_run):
+    with get_engine(seeded_db).connect() as conn:
+        result = audit.verify_chain(conn)
+    assert result["valid"] and result["rows"] >= len(first_run["emitted"])
+
+
+def test_no_data_date_returns_error_not_crash(seeded_db):
+    final = run(date(2020, 1, 1), db_url=seeded_db)
+    assert final["errors"] and not final.get("emitted")

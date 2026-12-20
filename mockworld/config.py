@@ -37,6 +37,8 @@ CATEGORY_MARGIN = {"cooking_oils": 0.32, "snacks": 0.40}
 
 # True own-price elasticity used to GENERATE sales (hidden truth; agents never read it)
 TRUE_ELASTICITY = {"cooking_oils": -1.5, "snacks": -2.5}
+# Key value items shape price perception, so shoppers react more strongly to gaps on them
+KVI_ELASTICITY_MULTIPLIER = 2.0
 
 STORES = [  # (store_id, name, region, format, base daily units multiplier)
     ("ST-N01", "Leeds Superstore",      "North",    "SUPERSTORE",  1.6),
