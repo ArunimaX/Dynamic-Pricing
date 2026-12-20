@@ -5,7 +5,7 @@ Formulas
 unit price        = shelf price / pack size                       (GBP per l or kg)
 price gap %       = (our unit price - their unit price) / their unit price * 100
                     positive => we are MORE expensive than the competitor
-persistent gap    = the gap was >= threshold on each of the last `min_days` days
+persistent gap    = the gap was >= threshold on each of the last `persistence_min_days` days
 response option   = a candidate new shelf price: HOLD, MATCH (their unit price on our pack),
                     BEAT (a little below MATCH)
 expected units    = recent units/day * horizon * (new price / current price) ** elasticity
@@ -45,17 +45,9 @@ def price_gap_pct(our_price: Decimal, our_pack: Decimal,
     return ((ours - theirs) / theirs * 100).quantize(PENNY, ROUND_HALF_UP)
 
 
-def is_persistent_gap(gaps: Sequence[Decimal], threshold_pct: Decimal, min_days: int) -> bool:
-    """True if each of the most recent `min_days` gaps (oldest first) >= threshold."""
-    if min_days < 1:
-        raise ValueError("min_days must be >= 1")
-    if len(gaps) < min_days:
-        return False
-    return all(D(g) >= D(threshold_pct) for g in gaps[-min_days:])
-
-
 def persistent_days(gaps: Sequence[Decimal], threshold_pct: Decimal) -> int:
-    """How many consecutive most-recent days the gap has been >= threshold."""
+    """How many consecutive most-recent days (gaps are oldest first) the gap has been >= threshold.
+    A gap is "persistent" when this is >= the policy's persistence_min_days."""
     n = 0
     for g in reversed(gaps):
         if D(g) < D(threshold_pct):

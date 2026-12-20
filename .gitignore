@@ -24,7 +24,6 @@ dist/
 build/
 
 # --- Data / generated ---
-mockworld/output/
 *.parquet
 *.csv.gz
 

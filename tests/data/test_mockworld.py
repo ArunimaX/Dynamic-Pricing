@@ -1,10 +1,11 @@
 """Data validation for the mock world (handbook 4.8). Fast: no database needed,
 except the last test which checks the loaded tables."""
+import pandas as pd
 import pytest
 from sqlalchemy import text
 
 from mockworld import config as C
-from mockworld.generate import fingerprint, generate, price_point
+from mockworld.generate import generate, price_point
 
 
 @pytest.fixture(scope="module")
@@ -13,11 +14,14 @@ def world():
 
 
 def test_same_seed_gives_identical_world(world):
-    assert fingerprint(world) == fingerprint(generate())
+    again = generate()
+    for name, df in world.items():
+        pd.testing.assert_frame_equal(df, again[name])
 
 
 def test_different_seed_gives_different_world(world):
-    assert fingerprint(world) != fingerprint(generate(seed=7))
+    other = generate(seed=7)
+    assert not world["facts.sales_daily"].equals(other["facts.sales_daily"])
 
 
 def test_every_row_is_labelled_as_mock(world):

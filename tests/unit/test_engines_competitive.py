@@ -4,7 +4,7 @@ from decimal import Decimal as Dec
 import pytest
 
 from engines.competitive import (
-    D, check_option, choose_option, confidence, is_persistent_gap, persistent_days,
+    D, check_option, choose_option, confidence, persistent_days,
     price_gap_pct, price_point_at_or_below, response_options, unit_price,
 )
 
@@ -40,20 +40,16 @@ def test_D_avoids_float_artefacts():
 # ---------- persistence ----------
 def test_persistent_gap_needs_every_recent_day_above_threshold():
     gaps = [D(x) for x in [1, 9, 9, 9]]
-    assert is_persistent_gap(gaps, Dec("5"), 3)
-    assert not is_persistent_gap(gaps, Dec("5"), 4)
+    assert persistent_days(gaps, Dec("5")) == 3            # persistent for min_days 3, not 4
 
 
 def test_short_promo_is_not_persistent():
-    gaps = [D(x) for x in [2, 2, 20, 20, 2]]
-    assert not is_persistent_gap(gaps, Dec("5"), 3)
+    assert persistent_days([D(x) for x in [2, 2, 20, 20, 2]], Dec("5")) == 0
 
 
 def test_persistence_edge_cases():
-    assert not is_persistent_gap([Dec("9")], Dec("5"), 3)          # not enough history
-    assert is_persistent_gap([Dec("5")], Dec("5"), 1)              # threshold is inclusive
-    with pytest.raises(ValueError):
-        is_persistent_gap([Dec("9")], Dec("5"), 0)
+    assert persistent_days([Dec("9")], Dec("5")) == 1      # not enough history for min_days 3
+    assert persistent_days([Dec("5")], Dec("5")) == 1      # threshold is inclusive
 
 
 def test_persistent_days_counts_trailing_run():

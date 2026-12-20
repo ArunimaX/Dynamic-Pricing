@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from api import repo
-from api.schemas import DecisionRequest
+from contracts import DecisionRequest
 from infra.db import get_engine
 from infra.settings import get_settings
 
@@ -64,10 +64,6 @@ def create_app(db_url: str | None = None) -> FastAPI:
     @app.get("/api/audit")
     def audit_log(limit: int = Query(100, ge=1, le=1000), subject: str | None = None) -> dict[str, Any]:
         return repo.audit_log(engine(), limit, subject)
-
-    @app.get("/api/audit/verify")
-    def audit_verify() -> dict[str, Any]:
-        return repo.verify(engine())
 
     return app
 

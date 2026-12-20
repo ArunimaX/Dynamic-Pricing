@@ -1,12 +1,12 @@
 """emit: persist recommendations atomically (one transaction for everything)."""
 import json
-from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import Engine, text
 
 from contracts import Recommendation
+from infra import audit
 
 INSERT_REC = text("""
 INSERT INTO recs.recommendation
@@ -32,8 +32,8 @@ VALUES (:id, :agent, :prompt_id, :prompt_hash, :model, :input_tokens, :output_to
         :latency_ms, :status, :output, :error)""")
 
 
-def save(engine: Engine, recs: list[Recommendation], llm_logs: list[dict[str, Any]], *, actor: str,
-         audit_append: Callable[..., str]) -> tuple[list[str], int]:
+def save(engine: Engine, recs: list[Recommendation], llm_logs: list[dict[str, Any]], *,
+         actor: str) -> tuple[list[str], int]:
     emitted: list[str] = []
     skipped = 0
     with engine.begin() as conn:
@@ -55,7 +55,7 @@ def save(engine: Engine, recs: list[Recommendation], llm_logs: list[dict[str, An
             for i in r.expected_impact:
                 conn.execute(INSERT_IMPACT, {"id": uuid4(), "rid": r.id, **i.model_dump(mode="python"),
                                              "kind": i.kind.value})
-            audit_append(conn, actor=actor, action="RECOMMENDATION_CREATED", subject=f"recommendation:{r.id}",
+            audit.append(conn, actor=actor, action="RECOMMENDATION_CREATED", subject=f"recommendation:{r.id}",
                          payload={"scope_key": r.scope_key, "action_type": r.action_type.value,
                                   "recommended_option": r.proposal["recommended_option"],
                                   "model_versions": r.model_versions, "data_snapshot_id": r.data_snapshot_id})

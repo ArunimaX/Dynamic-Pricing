@@ -37,11 +37,6 @@ class NarrativeSource(StrEnum):
     LLM = "llm"
 
 
-class ApprovalOutcome(StrEnum):
-    APPROVED = "APPROVED"
-    REJECTED = "REJECTED"
-
-
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -108,14 +103,15 @@ class Recommendation(_Strict):
         return v
 
 
-class ApprovalRecord(_Strict):
-    id: UUID
-    recommendation_id: UUID
-    actor: str = Field(min_length=1)
-    outcome: ApprovalOutcome
-    reason: str = Field(min_length=3)
-    shown_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
-    decided_at: datetime
+class DecisionRequest(_Strict):
+    """What a human sends to approve or reject (MVP-2: a reason is mandatory).
+
+    shown_checksum = sha256 of the recommendation the reviewer was looking at. If the
+    recommendation changed since, the API refuses, so nobody approves what they did not see.
+    """
+    reason: str = Field(min_length=3, max_length=2000)
+    actor: str = Field(default="pricing.manager", min_length=1, max_length=100)
+    shown_checksum: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("reason")
     @classmethod

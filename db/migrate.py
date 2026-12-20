@@ -2,7 +2,6 @@
 
     python -m db.migrate            # apply pending migrations
     python -m db.migrate --reset    # DROP all app schemas, then apply everything (dev only!)
-    python -m db.migrate --test     # same, against the test database
 
 Applied files are recorded in public.schema_migrations, so re-running is safe.
 """
@@ -47,11 +46,8 @@ def migrate(url: str, reset: bool = False) -> list[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--reset", action="store_true", help="drop app schemas first (dev only)")
-    parser.add_argument("--test", action="store_true", help="use TEST_DATABASE_URL")
     args = parser.parse_args()
-    s = get_settings()
-    url = s.test_database_url if args.test else s.database_url
-    applied = migrate(url, reset=args.reset)
+    applied = migrate(get_settings().database_url, reset=args.reset)
     print(f"Applied {len(applied)} migration(s): {applied or 'none pending'}")
 
 

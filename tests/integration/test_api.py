@@ -91,7 +91,6 @@ def test_reject_then_audit_chain_still_valid(client):
     body = client.get("/api/audit", params={"subject": f"recommendation:{rid}"}).json()
     assert body["chain"]["valid"] is True
     assert [i["action"] for i in body["items"]] == ["RECOMMENDATION_REJECTED", "RECOMMENDATION_CREATED"]
-    assert client.get("/api/audit/verify").json()["valid"] is True
 
 
 def test_cors_allows_vite_origin(client):

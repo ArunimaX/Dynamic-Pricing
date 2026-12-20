@@ -4,6 +4,7 @@ The important function is `decide()`: the approval row, the status change and th
 audit row are written in ONE transaction. Either all three happen or none do.
 """
 import hashlib
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -31,7 +32,7 @@ def _jsonable(row: dict[str, Any]) -> dict[str, Any]:
             v = str(v)
         elif hasattr(v, "isoformat"):
             v = v.isoformat()
-        elif v is not None and type(v).__name__ == "Decimal":
+        elif isinstance(v, Decimal):
             v = str(v)
         out[k] = v
     return out
@@ -118,11 +119,6 @@ def audit_log(engine: Engine, limit: int, subject: str | None) -> dict[str, Any]
         items = [_jsonable(dict(r)) for r in rows]
         chain = audit.verify_chain(conn)
     return {"chain": chain, "items": items}
-
-
-def verify(engine: Engine) -> dict[str, Any]:
-    with engine.connect() as conn:
-        return audit.verify_chain(conn)
 
 
 # ------------------------------------------------------------------ write

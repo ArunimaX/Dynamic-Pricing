@@ -13,7 +13,7 @@ is off, or the per-run budget is spent, we use the deterministic template instea
 import hashlib
 import re
 import time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -56,13 +56,7 @@ def make_llm() -> tuple[BaseChatModel | None, str]:
 
 
 def _numbers(text: str) -> set[Decimal]:
-    out = set()
-    for n in NUMBER.findall(text):
-        try:
-            out.add(Decimal(n).normalize())
-        except InvalidOperation:
-            pass
-    return out
+    return {Decimal(n).normalize() for n in NUMBER.findall(text)}
 
 
 def is_grounded(text: str, facts: dict[str, str]) -> tuple[bool, set[Decimal]]:

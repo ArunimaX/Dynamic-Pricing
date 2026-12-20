@@ -18,12 +18,11 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Engine
 
-from agents.competitive import data, llm as llm_edge, narrator
+from agents.competitive import data, llm as llm_edge, narrator, store
 from contracts import (
     ActionType, ConstraintCheck, Evidence, ImpactKind, ImpactValue, NarrativeSource, Recommendation,
 )
 from engines import competitive as eng
-from infra import audit
 from infra.db import get_engine
 from infra.settings import get_settings
 from policy import load_policy
@@ -74,11 +73,12 @@ def compute_node(state: AgentState) -> dict[str, Any]:
                 continue
             gaps = [eng.price_gap_pct(prod["our_price"], prod["pack_size"], r["price"], r["pack_size"])
                     for r in rows]
-            if not eng.is_persistent_gap(gaps, threshold, p["persistence_min_days"]):
+            days = eng.persistent_days(gaps, threshold)
+            if days < p["persistence_min_days"]:
                 continue
             if best is None or gaps[-1] > best["gap_pct"]:          # keep the biggest current gap
                 best = {"competitor_id": comp_id, "gap_pct": gaps[-1], "gaps": gaps, "latest": rows[-1],
-                        "persist_days": eng.persistent_days(gaps, threshold)}
+                        "persist_days": days}
         if best is None:
             continue
         prior = p["elasticity_prior"][prod["category"]]
@@ -96,7 +96,7 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             max_price_step_pct=Decimal(str(p["max_price_step_pct"])))
         candidates.append({
             "sku": prod["sku"], "name": prod["name"], "category": prod["category"], "is_kvi": prod["is_kvi"],
-            "unit": "l" if prod["category"] == "cooking_oils" else "kg",
+            "unit": prod["unit"],
             "our_price": prod["our_price"], "our_pack": prod["pack_size"], "cost": prod["cost"],
             "competitor_id": best["competitor_id"], "their_price": best["latest"]["price"],
             "their_pack": best["latest"]["pack_size"], "gap_pct": best["gap_pct"], "gaps": best["gaps"],
@@ -200,9 +200,8 @@ def validate_node(state: AgentState) -> dict[str, Any]:
 
 def emit_node(state: AgentState) -> dict[str, Any]:
     """Write recommendations + impacts + audit rows + LLM logs in ONE transaction."""
-    from agents.competitive import store
     emitted, skipped = store.save(_engine(state), state.get("recommendations", []),
-                                  state.get("llm_logs", []), actor=f"agent:{AGENT}", audit_append=audit.append)
+                                  state.get("llm_logs", []), actor=f"agent:{AGENT}")
     return {"emitted": emitted, "skipped_duplicates": skipped}
 
 

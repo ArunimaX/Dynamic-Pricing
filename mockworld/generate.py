@@ -1,6 +1,5 @@
 """Generate the v1 mock world as pandas DataFrames (deterministic: same seed => same data).
-
-    python -m mockworld.generate      # writes CSVs to mockworld/output/ and prints row counts
+`python -m mockworld.load` calls generate() and loads the result into PostgreSQL.
 
 Demand model (hidden truth): units ~ Poisson(base * store size * SKU popularity
 * weekday factor * relative_price ** elasticity), where relative_price = our unit price /
@@ -15,8 +14,6 @@ import numpy as np
 import pandas as pd
 
 from mockworld import config as C
-
-OUTPUT_DIR = Path(__file__).parent / "output"
 
 
 def world_version() -> str:
@@ -107,25 +104,3 @@ def generate(seed: int = C.SEED) -> dict[str, pd.DataFrame]:
     return {"core.product": product, "core.store": store, "core.competitor": competitor,
             "facts.our_price": our_price, "facts.competitor_price": competitor_price,
             "facts.sales_daily": sales_daily, "facts.stock_snapshot": stock_snapshot}
-
-
-def fingerprint(world: dict[str, pd.DataFrame]) -> str:
-    """Content hash of the whole world, used by the determinism test."""
-    h = hashlib.sha256()
-    for name in sorted(world):
-        h.update(name.encode())
-        h.update(pd.util.hash_pandas_object(world[name], index=False).values.tobytes())
-    return h.hexdigest()
-
-
-def main() -> None:
-    world = generate()
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    for name, df in world.items():
-        df.to_csv(OUTPUT_DIR / f"{name}.csv", index=False)
-        print(f"{name:26s} {len(df):>7,d} rows")
-    print(f"world_version={world_version()}  fingerprint={fingerprint(world)[:12]}")
-
-
-if __name__ == "__main__":
-    main()

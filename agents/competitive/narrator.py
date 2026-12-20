@@ -1,7 +1,7 @@
-"""explain: turn computed numbers into a short buyer-friendly sentence.
+"""The facts an explanation may use, and the deterministic template explanation.
 
-v1 Step 5: deterministic template only. The template uses ONLY numbers that the engine
-computed, so it is grounded by construction (DP-3).
+The template uses ONLY numbers the engine computed, so it is grounded by construction (DP-3).
+It is the fallback whenever the LLM (agents/competitive/llm.py) is off or not trusted.
 """
 from typing import Any
 

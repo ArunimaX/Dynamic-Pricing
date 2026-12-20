@@ -1,4 +1,4 @@
-"""CLI:  python -m agents.competitive [--as-of YYYY-MM-DD] [--test] [--show-graph]"""
+"""CLI:  python -m agents.competitive [--as-of YYYY-MM-DD] [--show-graph]"""
 import argparse
 from datetime import date
 
@@ -11,7 +11,6 @@ from infra.settings import get_settings
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run the Competitive Intelligence Agent once.")
     ap.add_argument("--as-of", type=date.fromisoformat, help="simulated date (default: latest data)")
-    ap.add_argument("--test", action="store_true", help="use TEST_DATABASE_URL")
     ap.add_argument("--show-graph", action="store_true", help="print the graph as a Mermaid diagram")
     args = ap.parse_args()
 
@@ -19,8 +18,7 @@ def main() -> None:
         print(build_graph().get_graph().draw_mermaid())
         return
 
-    s = get_settings()
-    url = s.test_database_url if args.test else s.database_url
+    url = get_settings().database_url
     as_of = args.as_of
     if as_of is None:
         with get_engine(url).connect() as conn:

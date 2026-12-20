@@ -14,13 +14,13 @@ def gather(conn: Connection, as_of: date, lookback_days: int, sales_window_days:
     sales_start = as_of - timedelta(days=sales_window_days - 1)
 
     products = conn.execute(text("""
-        SELECT p.sku, p.name, p.category, p.pack_size, p.cost, p.is_kvi, p.world_version, o.price AS our_price
+        SELECT p.sku, p.name, p.category, p.pack_size, p.unit, p.cost, p.is_kvi, p.world_version, o.price AS our_price
         FROM core.product p
         JOIN facts.our_price o ON o.sku = p.sku AND o.price_date = :d
         ORDER BY p.sku"""), {"d": as_of}).mappings().all()
 
     comp = conn.execute(text("""
-        SELECT competitor_id, sku, price_date, price, pack_size, on_promo
+        SELECT competitor_id, sku, price_date, price, pack_size
         FROM facts.competitor_price
         WHERE price_date BETWEEN :s AND :d
         ORDER BY sku, competitor_id, price_date"""), {"s": start, "d": as_of}).mappings().all()

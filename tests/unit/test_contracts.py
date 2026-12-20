@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from contracts import (
-    ActionType, ApprovalOutcome, ApprovalRecord, Evidence, ImpactKind, ImpactValue, Recommendation,
+    ActionType, DecisionRequest, Evidence, ImpactKind, ImpactValue, Recommendation,
 )
 
 NOW = datetime(2026, 11, 29, tzinfo=UTC)
@@ -80,11 +80,10 @@ def test_recommendation_is_immutable():
         r.confidence = 0.1
 
 
-def test_approval_requires_reason_and_checksum():
-    ok = dict(id=uuid4(), recommendation_id=uuid4(), actor="cm", outcome=ApprovalOutcome.APPROVED,
-              reason="  looks right  ", shown_checksum="a" * 64, decided_at=NOW)
-    assert ApprovalRecord(**ok).reason == "looks right"
-    with pytest.raises(ValidationError):
-        ApprovalRecord(**{**ok, "reason": "  "})
-    with pytest.raises(ValidationError):
-        ApprovalRecord(**{**ok, "shown_checksum": "not-a-hash"})
+def test_decision_requires_real_reason_and_valid_checksum():
+    assert DecisionRequest(reason="  looks right  ").reason == "looks right"
+    assert DecisionRequest(reason="ok!").actor == "pricing.manager"
+    for bad in ({"reason": "  "}, {"reason": "  ab "}, {"reason": "fine", "shown_checksum": "not-a-hash"},
+                {"reason": "fine", "unexpected": 1}):
+        with pytest.raises(ValidationError):
+            DecisionRequest(**bad)
