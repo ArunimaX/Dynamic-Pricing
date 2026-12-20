@@ -87,6 +87,16 @@ export interface AuditItem {
   hash: string;
 }
 
+export interface Product {
+  sku: string;
+  name: string;
+  category: string;
+  pack_size: string;
+  unit: "l" | "kg";
+  current_price: string;
+  is_kvi: boolean;
+}
+
 export interface Health {
   status: string;
   database: string;
@@ -120,6 +130,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => call<Health>("/api/health"),
+  products: () => call<Product[]>("/api/products"),
   recommendations: (status?: Status) =>
     call<RecSummary[]>(`/api/recommendations${status ? `?status=${status}` : ""}`),
   recommendation: (id: string) => call<RecDetail>(`/api/recommendations/${id}`),

@@ -53,17 +53,18 @@ Then change one shock in `config.py`, run `python -m mockworld.load`, rerun the 
 |---|---|
 | `src/api.ts` | **The only file that talks to the backend.** It holds the TypeScript types for every response and the `api.*` functions. If the API changes, only this file changes. |
 | `src/useApi.ts` | A hook that gives every screen `loading` / `error` / `data` / `reload`. |
-| `src/App.tsx` | The top bar and a tiny hash router: `#/` Inbox, `#/rec/<id>` Detail, `#/audit` Audit. |
-| `src/pages/Inbox.tsx` | Table of recommendations with a status filter. A click opens the detail page. |
-| `src/pages/Detail.tsx` | Narrative, facts, gap sparkline, the impact table (P10/P50/P90 per option), guardrails, evidence, and the **decision panel** (reason required). |
-| `src/pages/Audit.tsx` | The audit trail plus the "Chain valid" badge. |
-| `src/components.tsx` | `KindChip` (Estimate/Actual), `RangeBar` (dashed P10–P90 band), `StatusPill`, `SourceBadge` (LLM/Template), and the Loading/Error/Empty states. |
-| `src/theme.css` | Colour tokens at the top: navy background, **teal** = primary/approve, **orange** = attention/estimate, **purple** = AI-generated. |
+| `src/App.tsx` | Top bar (live indicator), "How it works" strip, tiny hash router: `#/review`, `#/decided`, `#/rec/<id>`, `#/history`. |
+| `src/pages/Review.tsx` | Split screen: list of items on the left (with progress bar, ↑/↓ keys), the selected item on the right. Refreshes every 10 s. After a decision it moves to the next item. |
+| `src/pages/RecPanel.tsx` | One item in plain words: the suggestion, "what's happening" (prices + daily gap bars), expected profit per option (animated bars + dashed range), the summary, fold-out details, and the **decision bar** (reason required, one-click reason chips). |
+| `src/pages/History.tsx` | The audit log as a readable timeline, plus the "Record intact" check. |
+| `src/format.ts` | **All the plain-English wording**: option names ("Keep our price"), rule sentences, money/pack formatting. |
+| `src/components.tsx` | `EstimateTag`, `StatusTag`, `CountUp` (animated numbers), skeleton loaders, error box, toasts. |
+| `src/theme.css` | Black and white only. Solid black = chosen/done, outline = waiting, **dashed = estimate**. Animations respect "reduce motion". |
 | `vite.config.ts` | Proxies `/api` to `http://localhost:8000`, so the browser never needs the DB (MVP-1). |
 
 ### Rules the UI must keep
 - **MVP-1:** no hard-coded data and no direct DB access. Everything comes from `/api/*`.
-- **MVP-6:** an impact number never appears without its kind. ESTIMATE is always dashed orange with the "Estimate" chip.
+- **MVP-6:** an impact number never appears without its kind. ESTIMATE is always dashed, with the "Estimate" tag.
 - Approve and Reject stay **disabled until the reason has at least 3 characters**. The UI also sends `shown_checksum`. If the recommendation changed after you opened it, the API returns **409** and the UI shows that message.
 - Every page needs a loading, an empty and an error state. To see the error state, stop the API and reload.
 
@@ -71,13 +72,13 @@ Then change one shock in `config.py`, run `python -m mockworld.load`, rerun the 
 ```powershell
 cd ui\cockpit; npm.cmd run dev
 ```
-1. Approve one item with a reason, then open **Audit** and find your row.
+1. Approve one item with a reason, then open **History** and find your entry.
 2. Try to approve it again. It shows as decided, and the API refuses a second decision (409).
 3. Open http://localhost:8000/docs. This is the live API contract your types mirror.
-4. QA pass: write down anything confusing on the Detail page. That list is your v2 backlog.
+4. QA pass: write down anything confusing on the item screen. That list is your v2 backlog.
 
 ### Your first v2 task
-**F2.1 Overview + filters** and **F2.2 ImpactValue component** (README §7). Tip: lift `KindChip` and `RangeBar` into one `ImpactValue` component and add the first component test (Vitest).
+**F2.1 Overview + filters** and **F2.2 ImpactValue component** (README §7). Tip: lift the profit bar in `RecPanel.tsx` (bar + dashed range + `EstimateTag`) into one `ImpactValue` component and add the first component test (Vitest).
 
 ---
 

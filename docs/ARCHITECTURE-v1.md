@@ -53,7 +53,7 @@ flowchart LR
 | `agents/competitive/` | The LangGraph agent: `graph.py` wiring, `data.py` SQL reads, `llm.py` LangChain, `narrator.py` templates, `store.py` writes | database, Ollama |
 | `prompts/` | Versioned LLM prompt files | read by `llm.py` |
 | `infra/` | Settings (`.env`), DB engine, audit hash chain | database |
-| `api/` | FastAPI: `main.py` routes, `repo.py` SQL, `schemas.py` request bodies | database |
+| `api/` | FastAPI: `main.py` routes, `repo.py` SQL (request bodies use `contracts.DecisionRequest`) | database |
 | `ui/cockpit/` | React + Vite + TypeScript | API only |
 | `tests/` | `unit/` (no DB), `integration/` (test DB), `data/`, `architecture/` | test DB `uc4_test` |
 | `scripts/` | `run_v1.ps1` / `run_v1.sh` one-command start | everything |
@@ -101,9 +101,9 @@ In tests, the model is swapped for LangChain's `FakeListChatModel`, injected thr
 
 *The pricing manager clicks **Approve** on "Milk Chocolate Bar 100g vs Discounter" with the reason "Gap persistent, margin ok".*
 
-1. **Browser.** `Detail.tsx` → `DecisionPanel.submit("approve")` → `api.decide(id, "approve", reason, shown_checksum)` in `src/api.ts`. That function sends `POST /api/recommendations/<id>/approve` with the body `{"reason": "...", "shown_checksum": "ab12..."}`.
+1. **Browser.** `pages/RecPanel.tsx` → `DecisionBar.submit("approve")` → `api.decide(id, "approve", reason, shown_checksum)` in `src/api.ts`. That function sends `POST /api/recommendations/<id>/approve` with the body `{"reason": "...", "shown_checksum": "ab12..."}`.
 2. **Vite dev server** proxies `/api/*` to `http://localhost:8000` (`vite.config.ts`).
-3. **FastAPI** (`api/main.py`, `approve()`) validates the body with `DecisionRequest` (`api/schemas.py`). A missing or too-short reason gets an automatic **422**.
+3. **FastAPI** (`api/main.py`, `approve()`) validates the body with `DecisionRequest` (`contracts/models.py`). A missing or too-short reason gets an automatic **422**.
 4. **`api/repo.py` → `decide()`** opens **one transaction** (`engine.begin()`):
    1. `SELECT ... FOR UPDATE` locks the recommendation row, so two people clicking at once can't both win.
    2. If the status isn't `PENDING`, it returns **409**. It then recomputes the checksum of what the reviewer saw. If that differs from `shown_checksum`, it returns **409** ("changed since you viewed it").
@@ -112,7 +112,7 @@ In tests, the model is swapped for LangChain's `FakeListChatModel`, injected thr
    5. `infra/audit.append()` takes an advisory lock, reads the last audit hash, and computes `sha256(prev_hash + actor + action + subject + payload + ts)`. It then inserts the `RECOMMENDATION_APPROVED` row into `audit.log`.
    6. Commit. **All four writes happen together, or none do.**
 5. The API answers `{"status": "APPROVED", "audit_hash": "..."}`. The UI reloads the recommendation and shows the decision.
-6. **Proof:** the Audit page calls `GET /api/audit`, which re-verifies the whole chain (`verify_chain`) and shows "Chain valid". A database trigger blocks `UPDATE` and `DELETE` on `audit.log`.
+6. **Proof:** the History page calls `GET /api/audit`, which re-verifies the whole chain (`verify_chain`) and shows "Record intact". A database trigger blocks `UPDATE` and `DELETE` on `audit.log`.
 
 ## 6. Where to look when something breaks
 
@@ -122,4 +122,4 @@ In tests, the model is swapped for LangChain's `FakeListChatModel`, injected thr
 | Odd numbers in a recommendation | `engines/competitive.py` and its tests in `tests/unit/test_engines_competitive.py` |
 | Narrative always "Template" | Agent output line `llm: ...`; table `llm.call_log` |
 | UI empty or erroring | `http://localhost:8000/docs`; `logs/api.err.log`; browser dev tools, Network tab |
-| Audit chain invalid | `GET /api/audit/verify` gives `broken_at_seq` |
+| Audit chain invalid | `GET /api/audit` → `chain.broken_at_seq` |

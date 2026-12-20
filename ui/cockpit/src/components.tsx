@@ -1,74 +1,82 @@
-import type { ImpactKind, Status } from "./api";
-import { gbp } from "./format";
+import { useEffect, useRef, useState } from "react";
+import type { Status } from "./api";
 
-/** MVP-6: every impact number says whether it is an ESTIMATE or an ACTUAL. */
-export function KindChip({ kind }: { kind: ImpactKind | null }) {
-  if (!kind) return null;
-  const label = kind === "ESTIMATE" ? "Estimate" : kind === "SIMULATED_ACTUAL" ? "Simulated actual" : "Actual";
+/** MVP-6: any forecast number carries this dashed "Estimate" tag. */
+export function EstimateTag() {
   return (
-    <span className={`chip ${kind === "ESTIMATE" ? "chip-estimate" : "chip-actual"}`}
-          title={kind === "ESTIMATE" ? "Model forecast, not a measured result" : "Measured result"}>
-      {label}
+    <span className="tag estimate" title="A forecast from our simulation, not a measured result">
+      Estimate
     </span>
   );
 }
 
-export function StatusPill({ status }: { status: Status }) {
-  return <span className={`pill pill-${status.toLowerCase()}`}>{status}</span>;
+export function StatusTag({ status }: { status: Status }) {
+  if (status === "APPROVED") return <span className="tag fill">Approved</span>;
+  if (status === "REJECTED") return <span className="tag done-rej">Rejected</span>;
+  if (status === "EXPIRED") return <span className="tag soft">Expired</span>;
+  return <span className="tag">Needs review</span>;
 }
 
-export function SourceBadge({ source }: { source: "template" | "llm" }) {
-  return (
-    <span className={`badge ${source === "llm" ? "badge-llm" : "badge-template"}`}
-          title={source === "llm" ? "Phrased by the local LLM; every number checked against the facts"
-                                  : "Written by a fixed template (LLM off or output rejected)"}>
-      {source === "llm" ? "LLM-phrased" : "Template"}
-    </span>
-  );
+/** Animates a number from its previous value to the new one. */
+export function CountUp({ value, format }: { value: number; format: (n: number) => string }) {
+  const [shown, setShown] = useState(0);
+  const from = useRef(0);
+  useEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { setShown(value); return; }
+    const start = performance.now(), a = from.current, dur = 900;
+    let raf = 0;
+    const tick = (t: number) => {
+      const k = Math.min(1, (t - start) / dur);
+      const eased = 1 - Math.pow(1 - k, 3);
+      setShown(a + (value - a) * eased);
+      if (k < 1) raf = requestAnimationFrame(tick); else from.current = value;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return <>{format(shown)}</>;
 }
 
-/** P10–P90 range drawn as a dashed band with a solid P50 tick: dashed = uncertain. */
-export function RangeBar({ p10, p50, p90, min, max, estimate }: {
-  p10: number; p50: number; p90: number; min: number; max: number; estimate: boolean;
-}) {
-  const span = max - min || 1;
-  const x = (v: number) => `${((v - min) / span) * 100}%`;
-  return (
-    <div className="range" aria-label={`P10 ${gbp(p10)}, P50 ${gbp(p50)}, P90 ${gbp(p90)}`}>
-      <div className={`range-band ${estimate ? "dashed" : ""}`}
-           style={{ left: x(p10), width: `calc(${x(p90)} - ${x(p10)})` }} />
-      <div className="range-mid" style={{ left: x(p50) }} />
-    </div>
-  );
+/** true one frame after mount, so CSS width transitions run from 0. */
+export function useMounted() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const r = requestAnimationFrame(() => setReady(true));
+    return () => cancelAnimationFrame(r);
+  }, []);
+  return ready;
 }
 
-export function Sparkline({ values, threshold }: { values: number[]; threshold: number }) {
-  if (values.length < 2) return null;
-  const w = 220, h = 48, pad = 4;
-  const lo = Math.min(0, ...values), hi = Math.max(threshold, ...values);
-  const y = (v: number) => h - pad - ((v - lo) / (hi - lo || 1)) * (h - 2 * pad);
-  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${y(v)}`).join(" ");
-  return (
-    <svg width={w} height={h} className="spark" role="img" aria-label="Price gap per day">
-      <line x1={0} x2={w} y1={y(threshold)} y2={y(threshold)} className="spark-threshold" />
-      <polyline points={pts} className="spark-line" />
-    </svg>
-  );
-}
-
-export function Loading({ what }: { what: string }) {
-  return <div className="state"><div className="spinner" />Loading {what}…</div>;
+export function Skeleton({ h = 80, n = 1 }: { h?: number; n?: number }) {
+  return <>{Array.from({ length: n }, (_, i) => <div key={i} className="skel" style={{ height: h, marginBottom: 8 }} />)}</>;
 }
 
 export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="state state-error" role="alert">
-      <strong>Something went wrong.</strong> {message}
-      {onRetry && <button className="btn btn-ghost" onClick={onRetry}>Retry</button>}
+    <div className="error-box" role="alert">
+      <div><strong>Couldn't load this.</strong> <span className="muted">{message}</span></div>
+      {onRetry && <button className="btn ghost" onClick={() => onRetry()}>Try again</button>}
     </div>
   );
 }
 
-export function Empty({ children }: { children: React.ReactNode }) {
-  return <div className="state state-empty">{children}</div>;
+// ---- toasts: call toast("Saved") from anywhere ----
+export const toast = (msg: string) => dispatchEvent(new CustomEvent("app-toast", { detail: msg }));
+
+export function Toasts() {
+  const [items, setItems] = useState<{ id: number; msg: string }[]>([]);
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = Date.now() + Math.random();
+      setItems((xs) => [...xs, { id, msg: (e as CustomEvent<string>).detail }]);
+      setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), 3200);
+    };
+    addEventListener("app-toast", on);
+    return () => removeEventListener("app-toast", on);
+  }, []);
+  return (
+    <div className="toasts" aria-live="polite">
+      {items.map((t) => <div key={t.id} className="toast">{t.msg}</div>)}
+    </div>
+  );
 }

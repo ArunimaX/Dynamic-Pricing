@@ -1,21 +1,45 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-// Every screen needs the same three states: loading, error, data. This hook gives them.
-export function useApi<T>(load: () => Promise<T>, deps: unknown[]) {
+/** Loading / error / data for one API call. Optional `refreshMs` re-fetches quietly in the
+ *  background (only while the tab is visible) so the screen stays live. */
+export function useApi<T>(load: () => Promise<T>, deps: unknown[], refreshMs?: number) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const requestId = useRef(0);
 
-  const reload = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    load()
-      .then(setData)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  const reload = useCallback((quiet = false) => {
+    const id = ++requestId.current;          // ignore answers that arrive after a newer request
+    if (!quiet) setLoading(true);
+    return loadRef.current()
+      .then((d) => { if (id === requestId.current) { setData(d); setError(null); setUpdatedAt(Date.now()); } })
+      .catch((e: Error) => { if (id === requestId.current) setError(e.message); })
+      .finally(() => { if (id === requestId.current) setLoading(false); });
+  }, []);
 
-  useEffect(reload, [reload]);
-  return { data, error, loading, reload };
+  useEffect(() => {
+    setData(null);
+    reload();
+  }, deps); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!refreshMs) return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") reload(true); }, refreshMs);
+    return () => clearInterval(t);
+  }, [refreshMs, reload]);
+
+  return { data, error, loading, reload, updatedAt };
+}
+
+/** Re-renders every `ms` so "updated 5s ago" style labels keep moving. */
+export function useNow(ms = 1000) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
 }

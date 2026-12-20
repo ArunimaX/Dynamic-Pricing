@@ -67,11 +67,11 @@ Run the tests with `.\.venv\Scripts\python.exe -m pytest`. They use a separate `
 | Rule | How to check | Expected |
 |---|---|---|
 | **MVP-1**: the UI talks only to the API | `Select-String -Path ui\cockpit\src\* -Pattern "5433","psycopg"` | no matches. All calls go through `ui/cockpit/src/api.ts` to `/api/*` |
-| **MVP-2**: approvals and audit are stored in PostgreSQL | approve one item in the UI, then open the **Audit** page | a new `RECOMMENDATION_APPROVED` row, with "Chain valid" shown in green |
+| **MVP-2**: approvals and audit are stored in PostgreSQL | approve one item in the UI, then open **History** | a new "approved" entry with your reason, and "Record intact" at the top |
 | | `docker exec uc4-postgres psql -U uc4 -d uc4 -c "DELETE FROM audit.log"` | `ERROR: audit.log is append-only` |
 | **MVP-3**: calculations are tested | `.\.venv\Scripts\python.exe -m pytest --cov=engines --cov-branch` | all pass. `engines/competitive.py` is at or above 90% |
 | **MVP-5**: only external inputs are mocked | `pytest tests/architecture` | pass: no core package imports `mockworld`. Every fact row has `source = 'mock-world'` |
-| **MVP-6**: estimates are labelled | `psql ... -c "SELECT kind, count(*) FROM recs.impact GROUP BY kind"` | only `ESTIMATE`. The UI shows a dashed orange **Estimate** chip and dashed P10–P90 bands |
+| **MVP-6**: estimates are labelled | `psql ... -c "SELECT kind, count(*) FROM recs.impact GROUP BY kind"` | only `ESTIMATE`. The UI shows a dashed **Estimate** tag and a dashed "8 in 10 outcomes" range on every profit bar |
 
 ## 5. Common problems
 
