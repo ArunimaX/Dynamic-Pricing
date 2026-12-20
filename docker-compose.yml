@@ -1,0 +1,27 @@
+# MVP v1 — only PostgreSQL runs in Docker for now (API/agents run from the venv).
+# Start:  docker compose up -d      Stop: docker compose down      Wipe data: docker compose down -v
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: uc4-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-uc4}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-uc4_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-uc4}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-uc4} -d ${POSTGRES_DB:-uc4}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  pgdata:

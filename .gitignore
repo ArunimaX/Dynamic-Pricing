@@ -1,0 +1,36 @@
+# --- Local-only planning material (never push) ---
+reference folder/
+/README.md
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- Node / React ---
+node_modules/
+dist/
+build/
+
+# --- Data / generated ---
+mockworld/output/
+*.parquet
+*.csv.gz
+
+# --- Editors / OS ---
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

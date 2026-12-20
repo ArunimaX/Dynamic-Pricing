@@ -1,0 +1,22 @@
+# MVP v1 — pinned Python dependencies (Python 3.12)
+# Database
+psycopg[binary]==3.3.10
+SQLAlchemy==2.1.10
+# Data generation
+numpy==2.5.5
+pandas==3.1.2
+# Contracts + settings
+pydantic==2.14.4
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+# Agents (LangGraph) + LLM edge (LangChain → Ollama)
+langgraph==1.3.5
+langchain-core==1.9.5
+langchain-ollama==1.2.0
+# API
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+# Tests
+httpx==0.29.0
+pytest==9.2.0
+pytest-cov==7.1.0
