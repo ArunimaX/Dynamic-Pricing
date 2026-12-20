@@ -1,6 +1,6 @@
 # --- Local-only planning material (never push) ---
 reference folder/
-/README.md
+/TEAM-PLAYBOOK.md
 
 # --- Secrets ---
 .env

@@ -39,7 +39,7 @@ SELECT price_date, competitor_id, price FROM facts.competitor_price
 Then change one shock in `config.py`, run `python -m mockworld.load`, rerun the agent and watch the recommendation change. Finally, run `pytest tests/data`.
 
 ### Your first v2 task
-**D2.1 Full mock world:** 4 categories, about 120 SKUs, 30 stores, 2 warehouses, 3 competitors. The prompt is in README §7. Start from `config.py`: most of the work is new config, plus new tables in a `003_*.sql` migration.
+**D2.1 Full mock world:** 4 categories, about 120 SKUs, 30 stores, 2 warehouses, 3 competitors. The prompt is in TEAM-PLAYBOOK.md §7 (ask Arunima, it is not in git). Start from `config.py`: most of the work is new config, plus new tables in a `003_*.sql` migration.
 
 ---
 
@@ -78,7 +78,7 @@ cd ui\cockpit; npm.cmd run dev
 4. QA pass: write down anything confusing on the item screen. That list is your v2 backlog.
 
 ### Your first v2 task
-**F2.1 Overview + filters** and **F2.2 ImpactValue component** (README §7). Tip: lift the profit bar in `RecPanel.tsx` (bar + dashed range + `EstimateTag`) into one `ImpactValue` component and add the first component test (Vitest).
+**F2.1 Overview + filters** and **F2.2 ImpactValue component** (TEAM-PLAYBOOK.md §7 (ask Arunima, it is not in git)). Tip: lift the profit bar in `RecPanel.tsx` (bar + dashed range + `EstimateTag`) into one `ImpactValue` component and add the first component test (Vitest).
 
 ---
 
@@ -115,4 +115,4 @@ The HOLD estimate assumes sales stay at the last 14 days' level. In reality, hol
 Open any recommendation in the cockpit and check it by hand. Is the unit-price gap correct? Do the guardrail ticks match the rules above? Does the narrative say only what the numbers say? Note any mismatch as an issue.
 
 ### Your first v2 task
-**J2.1** Finalise `docs/business-rules.md`, with worked examples for 3 SKUs that Arunima can turn into tests. Then **J2.2**, the acceptance test on Day 4 (README §7).
+**J2.1** Finalise `docs/business-rules.md`, with worked examples for 3 SKUs that Arunima can turn into tests. Then **J2.2**, the acceptance test on Day 4 (TEAM-PLAYBOOK.md §7 (ask Arunima, it is not in git)).
