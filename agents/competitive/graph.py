@@ -14,16 +14,18 @@ from decimal import Decimal
 from typing import Any, TypedDict
 from uuid import UUID, uuid4
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import Engine
 
-from agents.competitive import data, narrator
+from agents.competitive import data, llm as llm_edge, narrator
 from contracts import (
     ActionType, ConstraintCheck, Evidence, ImpactKind, ImpactValue, NarrativeSource, Recommendation,
 )
 from engines import competitive as eng
 from infra import audit
 from infra.db import get_engine
+from infra.settings import get_settings
 from policy import load_policy
 
 AGENT = "competitive"
@@ -42,6 +44,7 @@ class AgentState(TypedDict, total=False):
     errors: list[str]
     emitted: list[str]
     skipped_duplicates: int
+    llm_status: str
 
 
 def _engine(state: AgentState) -> Engine:
@@ -107,13 +110,28 @@ def route_after_compute(state: AgentState) -> str:
     return "explain" if state.get("candidates") else END
 
 
-def explain_node(state: AgentState) -> dict[str, Any]:
+def explain_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """LLM at the edge (DP-3). The chat model arrives via LangGraph's `config`
+    (configurable["llm"]), so tests can inject a fake model. "auto" = use Ollama if up."""
     horizon = load_policy("competitive")["horizon_days"]
+    chosen = (config.get("configurable") or {}).get("llm", "auto")
+    if chosen == "auto":
+        model, reason = llm_edge.make_llm()
+        model_name = get_settings().ollama_model
+    else:
+        model, reason, model_name = chosen, "injected", getattr(chosen, "model", type(chosen).__name__)
+    calls_left = get_settings().llm_max_calls_per_run
+    logs = []
     for c in state["candidates"]:
         facts = narrator.facts_for(c, horizon)
-        c["narrative"] = narrator.template_narrative(facts)
-        c["narrative_source"] = NarrativeSource.TEMPLATE
-    return {"candidates": state["candidates"], "llm_logs": []}
+        text, source, log = llm_edge.explain(facts, model, model_name, calls_left)
+        if log is not None and log["status"] != "SKIPPED_BUDGET":
+            calls_left -= 1
+        if log is not None:
+            logs.append(log)
+        c["narrative"] = text
+        c["narrative_source"] = NarrativeSource(source)
+    return {"candidates": state["candidates"], "llm_logs": logs, "llm_status": reason}
 
 
 def validate_node(state: AgentState) -> dict[str, Any]:
@@ -205,6 +223,9 @@ def build_graph():
     return g.compile()
 
 
-def run(as_of: date, db_url: str | None = None) -> AgentState:
+def run(as_of: date, db_url: str | None = None, llm: Any = "auto") -> AgentState:
+    """Run one cycle. llm="auto" uses Ollama when reachable; None forces the template;
+    or pass any LangChain chat model."""
     app = build_graph()
-    return app.invoke({"as_of": as_of, "cycle_id": uuid4(), "db_url": db_url, "errors": []})
+    return app.invoke({"as_of": as_of, "cycle_id": uuid4(), "db_url": db_url, "errors": []},
+                      config={"configurable": {"llm": llm}})

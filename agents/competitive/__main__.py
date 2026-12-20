@@ -32,6 +32,7 @@ def main() -> None:
     recs = final.get("recommendations", [])
     print(f"as_of={as_of}  candidates={len(final.get('candidates', []))}  "
           f"emitted={len(final.get('emitted', []))}  duplicates_skipped={final.get('skipped_duplicates', 0)}")
+    print(f"llm: {final.get('llm_status', 'not called (no candidates)')}")
     for r in recs:
         print(f"  [{r.narrative_source.value:8s}] {r.scope_key:32s} -> {r.proposal['recommended_option']:5s} "
               f"GBP {r.proposal['current_price']} -> {r.proposal['new_price']}  gap {r.proposal['gap_pct']}%  "

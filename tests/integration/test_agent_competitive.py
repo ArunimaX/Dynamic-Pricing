@@ -64,3 +64,26 @@ def test_audit_chain_valid_after_agent(seeded_db, first_run):
 def test_no_data_date_returns_error_not_crash(seeded_db):
     final = run(date(2020, 1, 1), db_url=seeded_db)
     assert final["errors"] and not final.get("emitted")
+
+
+def test_llm_narratives_logged_and_grounded(seeded_db):
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    with get_engine(seeded_db).begin() as conn:
+        conn.execute(text("TRUNCATE recs.recommendation CASCADE; TRUNCATE llm.call_log"))
+    fake = FakeListChatModel(responses=["The discounter is cheaper on this item; see the estimated options."])
+    final = run(AS_OF, db_url=seeded_db, llm=fake)
+    recs = final["recommendations"]
+    n_llm = sum(r.narrative_source.value == "llm" for r in recs)
+    assert n_llm == min(len(recs), 8)  # LLM_MAX_CALLS_PER_RUN budget; the rest use the template
+    with get_engine(seeded_db).connect() as conn:
+        by_status = dict(conn.execute(text("SELECT status, count(*) FROM llm.call_log GROUP BY status")).all())
+    assert by_status.get("OK") == n_llm
+    assert by_status.get("SKIPPED_BUDGET", 0) == len(recs) - n_llm
+
+
+def test_agent_works_with_llm_forced_off(seeded_db):
+    with get_engine(seeded_db).begin() as conn:
+        conn.execute(text("TRUNCATE recs.recommendation CASCADE"))
+    final = run(AS_OF, db_url=seeded_db, llm=None)
+    assert final["emitted"] and {r.narrative_source.value for r in final["recommendations"]} == {"template"}
