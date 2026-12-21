@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0
 
     ui_origin: str = "http://localhost:5173"
+    # Fail-closed by default outside explicitly isolated demo/test mode.
+    # Set AUTH_MODE=demo ONLY for the local simulated demo (NOT real authentication).
+    auth_mode: str = "deny"
     # Test-only simulated business clock override (ISO-8601 date or datetime, UTC).
     # Keep unset in .env so default runs use end of the latest facts.our_price date.
     business_clock_override: str | None = None

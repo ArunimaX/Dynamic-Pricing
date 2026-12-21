@@ -11,7 +11,7 @@ export function History() {
   const byId = Object.fromEntries((recs.data ?? []).map((r) => [r.id, r])) as Record<string, RecSummary>;
 
   return (
-    <section>
+    <main>
       <div className="history-head">
         <div>
           <h1>History</h1>
@@ -32,7 +32,7 @@ export function History() {
       <ol className="timeline">
         {audit.data?.items.map((a, i) => <Event key={a.seq} a={a} rec={byId[recId(a) ?? ""]} now={now} delay={Math.min(i, 12) * 35} />)}
       </ol>
-    </section>
+    </main>
   );
 }
 
@@ -42,7 +42,11 @@ function Event({ a, rec, now, delay }: { a: AuditItem; rec?: RecSummary; now: nu
   const id = recId(a);
   const name = rec?.scope.name ?? String(a.payload.scope_key ?? a.subject);
   const option = optionLabel(String(a.payload.recommended_option ?? ""));
-  const kind = a.action.endsWith("APPROVED") ? "approved" : a.action.endsWith("REJECTED") ? "rejected" : "created";
+  const kind = a.action.endsWith("APPROVED")
+    ? "approved"
+    : a.action.endsWith("REJECTED") || a.action.includes("BLOCKED") || a.action.includes("CONFLICT")
+      ? "rejected"
+      : "created";
   const who = a.actor.startsWith("agent:") ? "The pricing assistant" : a.actor;
   const link = id ? <a href={`#/rec/${id}`}>{name}</a> : <b>{name}</b>;
   return (
@@ -50,8 +54,14 @@ function Event({ a, rec, now, delay }: { a: AuditItem; rec?: RecSummary; now: nu
       <span className="dot" />
       <div className="when" title={when(a.ts)}>{ago(a.ts, now)} · {when(a.ts)}</div>
       <div className="what">
-        {kind === "created" && <>{who} suggested <b>{option.toLowerCase()}</b> for {link}</>}
-        {kind !== "created" && <><b>{who}</b> {kind} <b>{option.toLowerCase()}</b>{a.payload.new_price ? ` (${price(String(a.payload.new_price))})` : ""} for {link}</>}
+        {a.action === "RECOMMENDATION_CREATED" && <>{who} suggested <b>{option.toLowerCase()}</b> for {link}</>}
+        {a.action === "RECOMMENDATION_APPROVED" && <><b>{who}</b> approved <b>{option.toLowerCase()}</b>{a.payload.new_price ? ` (${price(String(a.payload.new_price))})` : ""} for {link}</>}
+        {a.action === "RECOMMENDATION_REJECTED" && <><b>{who}</b> rejected <b>{option.toLowerCase()}</b>{a.payload.new_price ? ` (${price(String(a.payload.new_price))})` : ""} for {link}</>}
+        {a.action === "RECOMMENDATION_EXPIRED" && <>{link} expired ({String(a.payload.trigger ?? "business clock")})</>}
+        {a.action === "RECOMMENDATION_BLOCKED_INFEASIBLE" && <>{link} blocked from approval (no permitted options)</>}
+        {a.action === "REVISION_CONFLICT_DETECTED" && <>Revision conflict recorded on {link}: {String(a.payload.reason ?? "")}</>}
+        {a.action === "RECOMMENDATION_INVALIDATED_STALE_EVIDENCE" && <>{link} invalidated due to stale evidence ({String(a.payload.reason_code ?? "")})</>}
+        {a.action === "OBSERVATIONS_QUARANTINED" && <>{who} quarantined {String(a.payload.total ?? 0)} invalid input series</>}
       </div>
       {typeof a.payload.reason === "string" && <div className="quote">“{a.payload.reason}”</div>}
       <div className="hash mono" title={`this entry: ${a.hash}\nprevious: ${a.prev_hash}`}>#{a.seq} · fingerprint {a.hash.slice(0, 10)}</div>

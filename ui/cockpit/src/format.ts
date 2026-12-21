@@ -7,7 +7,7 @@ const gbpRound = new Intl.NumberFormat("en-GB", { style: "currency", currency: "
 export const price = (v: string | number | null | undefined) => (v == null ? "–" : gbpFmt.format(Number(v)));
 /** Money totals: whole pounds (£853). */
 export const money = (v: string | number | null | undefined) => (v == null ? "–" : gbpRound.format(Number(v)));
-export const pct = (v: string | number, digits = 1) => `${Number(v).toFixed(digits)}%`;
+export const pct = (v: string | number, digits = 2) => `${Number(v).toFixed(digits)}%`;
 export const count = (v: string | number) => Math.round(Number(v)).toLocaleString("en-GB");
 
 export const COMPETITORS: Record<string, string> = { DISC: "the Discounter", MAIN: "the Mainstream rival" };
@@ -37,21 +37,27 @@ export function packSize(size: string | number, unit?: string) {
 
 export const horizonWords = (days: number) => (days % 7 === 0 ? `${days / 7} weeks` : `${days} days`);
 
-export function sureWords(confidence: number) {
-  if (confidence >= 0.9) return "Very sure";
-  if (confidence >= 0.85) return "Fairly sure";
-  return "Somewhat sure";
+export function gapStrengthWords(score: number) {
+  if (score >= 0.9) return "Strong gap signal";
+  if (score >= 0.8) return "Moderate gap signal";
+  return "Early gap signal";
 }
 
-/** Turn a guardrail result into a sentence. detail looks like "margin 11.39% vs floor 15.0%". */
+/** Turn a guardrail result into a sentence. Handles exact Phase 1E and legacy detail formats. */
 export function ruleSentence(ruleId: string, detail: string, passed: boolean) {
   const [a, b] = (detail.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
-  if (ruleId.endsWith("MARGIN_FLOOR"))
-    return passed ? `Keeps at least ${b}% profit on every sale`
-                  : `Profit per sale would drop to ${a.toFixed(1)}% (minimum is ${b}%)`;
-  if (ruleId.endsWith("MAX_PRICE_STEP"))
-    return passed ? `Price change stays within ${b}%`
-                  : `A ${a.toFixed(1)}% price cut is too big in one go (maximum is ${b}%)`;
+  if (ruleId.endsWith("MARGIN_FLOOR")) {
+    if (passed) return `Keeps at least ${b}% margin (exact check passed)`;
+    return detail.includes("exact check failed")
+      ? detail
+      : `Profit per sale would drop to ${a.toFixed(2)}% (minimum is ${b}%)`;
+  }
+  if (ruleId.endsWith("MAX_PRICE_STEP")) {
+    if (passed) return `Price cut stays within ${b}% (exact check passed)`;
+    return detail.includes("exact check failed")
+      ? detail
+      : `A ${a.toFixed(2)}% price cut is too big in one go (maximum is ${b}%)`;
+  }
   return detail;
 }
 
