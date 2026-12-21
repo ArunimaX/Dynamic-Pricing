@@ -9,9 +9,11 @@ persistent gap    = the gap was >= threshold on each of the last `persistence_mi
 response option   = a candidate new shelf price: HOLD, MATCH (their unit price on our pack),
                     BEAT (a little below MATCH)
 expected units    = recent units/day * horizon * (new price / current price) ** elasticity
+                    (for HOLD when a competitor is cheaper and hold_weekly_erosion_pct > 0,
+                     baseline volume compounds down by that weekly erosion rate each day)
 gross margin      = units * (new price - unit cost)
-                    + extra units vs HOLD * halo margin  (KVI basket halo: margin on OTHER items
-                      an extra KVI shopper buys; 0 for non-KVIs; a policy assumption)
+                    + (units - hold_units) * halo margin  (KVI basket halo: margin on OTHER items
+                      an extra KVI shopper buys relative to HOLD; 0 for non-KVIs; a policy assumption)
 Uncertainty: elasticity is drawn 1,000 times from Normal(mean, sd) with a fixed seed
 (Monte Carlo); P10/P50/P90 are the 10th/50th/90th percentiles of the results.
 """
@@ -21,7 +23,7 @@ from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 
 import numpy as np
 
-MODEL_VERSION = "engines.competitive@1.0.0"
+MODEL_VERSION = "engines.competitive@1.1.0"
 PENNY = Decimal("0.01")
 TENTH = Decimal("0.1")
 
@@ -82,18 +84,23 @@ def response_options(*, our_price: Decimal, our_pack: Decimal, cost: Decimal,
                      baseline_units_per_day: float, elasticity_mean: float, elasticity_sd: float,
                      horizon_days: int = 28, beat_pct: Decimal = Decimal("2"),
                      draws: int = 1000, seed: int = 42,
-                     halo_margin_per_extra_unit: Decimal = Decimal("0")) -> list[OptionImpact]:
+                     halo_margin_per_extra_unit: Decimal = Decimal("0"),
+                     hold_weekly_erosion_pct: Decimal = Decimal("0")) -> list[OptionImpact]:
     """Simulate HOLD / MATCH / BEAT. Same elasticity draws for every option, so the
     options are compared fairly (common random numbers)."""
     our_price, cost = D(our_price), D(cost)
+    erosion = D(hold_weekly_erosion_pct)
     if baseline_units_per_day < 0 or horizon_days < 1 or draws < 1:
         raise ValueError("invalid simulation settings")
+    if erosion < 0 or erosion >= 100:
+        raise ValueError("hold_weekly_erosion_pct must be in [0, 100)")
     comp_unit = unit_price(competitor_price, competitor_pack)
     match = price_point_at_or_below(comp_unit * D(our_pack))
     beat = price_point_at_or_below(comp_unit * D(our_pack) * (1 - D(beat_pct) / 100))
 
     candidates: dict[str, Decimal] = {"HOLD": our_price}
-    if match < our_price:                     # only respond if they are actually cheaper
+    has_undercut = match < our_price
+    if has_undercut:                          # only respond if they are actually cheaper
         candidates["MATCH"] = match
         if beat < match:
             candidates["BEAT"] = beat
@@ -102,9 +109,18 @@ def response_options(*, our_price: Decimal, our_pack: Decimal, cost: Decimal,
     elasticity = np.minimum(rng.normal(elasticity_mean, elasticity_sd, draws), -0.1)  # demand slopes down
     base_units = baseline_units_per_day * horizon_days
 
+    if has_undercut and erosion > 0:
+        hold_factor = float(np.power(1.0 - float(erosion) / 100.0, np.arange(horizon_days) / 7.0).sum())
+        hold_units = np.full(draws, baseline_units_per_day * hold_factor)
+    else:
+        hold_units = np.full(draws, base_units)
+
     results = []
     for name, price in candidates.items():
-        units = base_units * (float(price) / float(our_price)) ** elasticity
+        if name == "HOLD":
+            units = hold_units
+        else:
+            units = base_units * (float(price) / float(our_price)) ** elasticity
         results.append(OptionImpact(
             name=name,
             new_price=price,
@@ -112,7 +128,7 @@ def response_options(*, our_price: Decimal, our_pack: Decimal, cost: Decimal,
             units=_pcts(units),
             revenue=_pcts(units * float(price)),
             gross_margin=_pcts(units * float(price - cost)
-                               + (units - base_units) * float(D(halo_margin_per_extra_unit))),
+                               + (units - hold_units) * float(D(halo_margin_per_extra_unit))),
         ))
     return results
 

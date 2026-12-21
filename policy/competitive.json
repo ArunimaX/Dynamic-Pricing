@@ -1,6 +1,6 @@
 {
-  "_comment": "Business rules for the Competitive agent (owner: Jayati). Numbers are placeholders from handbook 4.6 until confirmed.",
-  "version": "policy.competitive@1.0.0",
+  "_comment": "Business rules for the Competitive agent (owner: Jayati). Numbers are placeholders from handbook 4.6 until confirmed. ASSUMPTION keys: kvi_elasticity_multiplier, kvi_halo_margin_per_extra_unit_gbp, hold_weekly_erosion_pct (default 0.0 keeps v1.0 behavior unchanged).",
+  "version": "policy.competitive@1.1.0",
   "gap_threshold_pct": 6.0,
   "persistence_min_days": 3,
   "lookback_days": 14,
@@ -10,6 +10,7 @@
   "margin_floor_pct": 15.0,
   "max_price_step_pct": 12.0,
   "recommendation_ttl_days": 7,
+  "hold_weekly_erosion_pct": 0.0,
   "kvi_elasticity_multiplier": 1.8,
   "kvi_halo_margin_per_extra_unit_gbp": 0.30,
   "elasticity_prior": {

@@ -13,7 +13,7 @@ def facts_for(item: dict[str, Any], horizon_days: int) -> dict[str, str]:
     chosen = item["chosen"]
     hold = next(o for o in item["options"] if o.name == "HOLD")
     unit = item["unit"]
-    return {
+    facts = {
         "product": item["name"],
         "competitor": COMPETITOR_NAMES.get(item["competitor_id"], item["competitor_id"]),
         "gap_pct": f"{item['gap_pct']}",
@@ -29,6 +29,10 @@ def facts_for(item: dict[str, Any], horizon_days: int) -> dict[str, str]:
         "margin_p90": f"{chosen.gross_margin[2]}",
         "hold_margin_p50": f"{hold.gross_margin[1]}",
     }
+    erosion = item.get("hold_weekly_erosion_pct")
+    if erosion is not None and float(erosion) > 0:
+        facts["hold_weekly_erosion_pct"] = f"{erosion}"
+    return facts
 
 
 def template_narrative(f: dict[str, str]) -> str:
@@ -38,7 +42,11 @@ def template_narrative(f: dict[str, str]) -> str:
             f"{f['days']} days (£{f['their_price']} for {f['their_pack']} vs our £{f['our_price']}). "
             f"Recommendation: {action}. Estimated gross margin over {f['horizon']} days: £{f['margin_p50']}")
     if f["option"] == "HOLD":
-        text += " (assumes current volumes continue)"
+        if f.get("hold_weekly_erosion_pct"):
+            text += (f" (assumes {f['hold_weekly_erosion_pct']}% weekly volume erosion "
+                     "while the rival stays cheaper)")
+        else:
+            text += " (assumes current volumes continue)"
     else:
         text += (f" (range £{f['margin_p10']} to £{f['margin_p90']}), "
                  f"vs £{f['hold_margin_p50']} if we hold")

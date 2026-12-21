@@ -23,6 +23,7 @@ from contracts import (
     ActionType, ConstraintCheck, Evidence, ImpactKind, ImpactValue, NarrativeSource, Recommendation,
 )
 from engines import competitive as eng
+from infra import clock
 from infra.db import get_engine
 from infra.settings import get_settings
 from policy import load_policy
@@ -35,6 +36,7 @@ class AgentState(TypedDict, total=False):
     as_of: date
     cycle_id: UUID
     db_url: str | None
+    policy: dict[str, Any]
     # filled by nodes
     gathered: dict[str, Any]
     candidates: list[dict[str, Any]]
@@ -43,6 +45,7 @@ class AgentState(TypedDict, total=False):
     errors: list[str]
     emitted: list[str]
     skipped_duplicates: int
+    expired_count: int
     llm_status: str
 
 
@@ -53,18 +56,23 @@ def _engine(state: AgentState) -> Engine:
 # ---------------------------------------------------------------- nodes
 def gather_node(state: AgentState) -> dict[str, Any]:
     p = load_policy("competitive")
-    with _engine(state).connect() as conn:
+    with _engine(state).begin() as conn:
+        now = clock.business_now(conn)
+        expired = clock.expire_stale(conn, now, actor=f"agent:{AGENT}") if now is not None else []
         g = data.gather(conn, state["as_of"], p["lookback_days"], p["sales_window_days"])
     if not g["products"]:
-        return {"gathered": g, "errors": [f"no price data for {state['as_of']}"]}
-    return {"gathered": g}
+        return {"gathered": g, "expired_count": len(expired),
+                "errors": [f"no price data for {state['as_of']}"]}
+    return {"gathered": g, "expired_count": len(expired)}
 
 
 def compute_node(state: AgentState) -> dict[str, Any]:
     """Pure maths via engines/: gaps → persistence → options → guardrails → choice."""
-    p = load_policy("competitive")
+    p = state.get("policy") or load_policy("competitive")
     g = state["gathered"]
     threshold = Decimal(str(p["gap_threshold_pct"]))
+    policy_halo = Decimal(str(p["kvi_halo_margin_per_extra_unit_gbp"]))
+    erosion = Decimal(str(p["hold_weekly_erosion_pct"]))
     candidates = []
     for prod in g["products"]:
         best = None
@@ -83,17 +91,31 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             continue
         prior = p["elasticity_prior"][prod["category"]]
         mult = p["kvi_elasticity_multiplier"] if prod["is_kvi"] else 1.0   # KVIs: shoppers compare harder
-        options = eng.response_options(
+        common = dict(
             our_price=prod["our_price"], our_pack=prod["pack_size"], cost=prod["cost"],
             competitor_price=best["latest"]["price"], competitor_pack=best["latest"]["pack_size"],
             baseline_units_per_day=g["units_per_day"].get(prod["sku"], 0.0),
             elasticity_mean=prior["mean"] * mult, elasticity_sd=prior["sd"] * mult,
-            horizon_days=p["horizon_days"],
-            beat_pct=Decimal(str(p["beat_pct"])), draws=p["monte_carlo"]["draws"], seed=p["monte_carlo"]["seed"],
-            halo_margin_per_extra_unit=Decimal(str(p["kvi_halo_margin_per_extra_unit_gbp"])) if prod["is_kvi"] else Decimal("0"))
+            horizon_days=p["horizon_days"], beat_pct=Decimal(str(p["beat_pct"])),
+            draws=p["monte_carlo"]["draws"], seed=p["monte_carlo"]["seed"],
+            hold_weekly_erosion_pct=erosion,
+        )
+        options = eng.response_options(
+            **common,
+            halo_margin_per_extra_unit=policy_halo if prod["is_kvi"] else Decimal("0"))
         chosen, checks = eng.choose_option(
             options, prod["our_price"], margin_floor_pct=Decimal(str(p["margin_floor_pct"])),
             max_price_step_pct=Decimal(str(p["max_price_step_pct"])))
+        if prod["is_kvi"] and policy_halo != 0:
+            no_halo_opts = eng.response_options(**common, halo_margin_per_extra_unit=Decimal("0"))
+            no_halo_chosen, _ = eng.choose_option(
+                no_halo_opts, prod["our_price"],
+                margin_floor_pct=Decimal(str(p["margin_floor_pct"])),
+                max_price_step_pct=Decimal(str(p["max_price_step_pct"])))
+            depends_on_halo = no_halo_chosen.name != chosen.name
+        else:
+            depends_on_halo = False
+        unvalidated = ["kvi_halo_margin_per_extra_unit_gbp"] if depends_on_halo else []
         candidates.append({
             "sku": prod["sku"], "name": prod["name"], "category": prod["category"], "is_kvi": prod["is_kvi"],
             "unit": prod["unit"],
@@ -102,6 +124,9 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             "their_pack": best["latest"]["pack_size"], "gap_pct": best["gap_pct"], "gaps": best["gaps"],
             "persist_days": best["persist_days"], "options": options, "chosen": chosen, "checks": checks,
             "confidence": eng.confidence(best["persist_days"], best["gap_pct"]),
+            "hold_weekly_erosion_pct": erosion,
+            "depends_on_unvalidated_assumption": depends_on_halo,
+            "unvalidated_assumptions": unvalidated,
         })
     return {"candidates": candidates}
 
@@ -167,6 +192,8 @@ def validate_node(state: AgentState) -> dict[str, Any]:
                     "gap_pct": str(c["gap_pct"]), "persistent_days": c["persist_days"],
                     "horizon_days": p["horizon_days"],
                     "gap_history_pct": [str(x) for x in c["gaps"]],
+                    "depends_on_unvalidated_assumption": c["depends_on_unvalidated_assumption"],
+                    "unvalidated_assumptions": c["unvalidated_assumptions"],
                     "options": [{"name": o.name, "new_price": str(o.new_price), "margin_pct": str(o.margin_pct),
                                  "passes_guardrails": all(r.passed for r in c["checks"][o.name])}
                                 for o in c["options"]],
