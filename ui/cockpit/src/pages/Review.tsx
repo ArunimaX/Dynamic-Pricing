@@ -104,6 +104,9 @@ function ItemCard({ r, selected, delay }: { r: RecSummary; selected: boolean; de
         <span className="muted num">
           {r.recommended_option === "HOLD" ? price(r.current_price) : <>{price(r.current_price)} → {price(r.new_price)}</>}
         </span>
+        {r.depends_on_unvalidated_assumption && (
+          <span className="tag estimate" title="Depends on an unvalidated assumption">Assumption</span>
+        )}
       </div>
     </a>
   );

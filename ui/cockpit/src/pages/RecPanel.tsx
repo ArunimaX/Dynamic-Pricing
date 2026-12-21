@@ -71,6 +71,14 @@ function Suggestion({ r }: { r: RecDetail }) {
         <div className="label">Our suggestion</div>
         <div className="headline">{suggestionHeadline(p.recommended_option, p.current_price, p.new_price)}</div>
         <div className="because">{because}</div>
+        {p.depends_on_unvalidated_assumption && (
+          <div style={{ marginTop: 8 }}>
+            <span className="tag estimate"
+                  title="Switching the assumed KVI basket halo margin to £0 changes the recommended option">
+              Depends on an unvalidated assumption
+            </span>
+          </div>
+        )}
       </div>
       <div className="sure" title={`Confidence score ${Math.round(conf * 100)}%: based on how big the gap is and how long it has lasted`}>
         <div className="tiny" style={{ opacity: .7 }}>How sure are we?</div>

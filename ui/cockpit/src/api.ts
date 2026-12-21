@@ -26,6 +26,7 @@ export interface RecSummary {
   margin_p50: string | null;
   margin_p90: string | null;
   margin_kind: ImpactKind | null;
+  depends_on_unvalidated_assumption?: boolean;
   is_expired?: boolean;
 }
 
@@ -64,6 +65,8 @@ export interface RecDetail extends Omit<RecSummary, "recommended_option" | "curr
     persistent_days: number;
     horizon_days: number;
     gap_history_pct: string[];
+    depends_on_unvalidated_assumption?: boolean;
+    unvalidated_assumptions?: string[];
     options: OptionSummary[];
   };
   evidence: { kind: string; ref: string; note: string | null }[];

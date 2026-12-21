@@ -79,6 +79,8 @@ def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, A
                r.proposal->>'competitor_price' AS competitor_price,
                r.proposal->>'gap_pct' AS gap_pct,
                (r.proposal->>'persistent_days')::int AS persistent_days,
+               COALESCE((r.proposal->>'depends_on_unvalidated_assumption')::boolean, false)
+                   AS depends_on_unvalidated_assumption,
                i.p10 AS margin_p10, i.p50 AS margin_p50, i.p90 AS margin_p90, i.kind AS margin_kind
         FROM recs.recommendation r
         LEFT JOIN recs.impact i ON i.recommendation_id = r.id AND i.metric = 'gross_margin'

@@ -110,7 +110,7 @@ def response_options(*, our_price: Decimal, our_pack: Decimal, cost: Decimal,
     base_units = baseline_units_per_day * horizon_days
 
     if has_undercut and erosion > 0:
-        hold_factor = sum((1.0 - float(erosion) / 100.0) ** (d / 7.0) for d in range(horizon_days))
+        hold_factor = float(np.power(1.0 - float(erosion) / 100.0, np.arange(horizon_days) / 7.0).sum())
         hold_units = np.full(draws, baseline_units_per_day * hold_factor)
     else:
         hold_units = np.full(draws, base_units)
