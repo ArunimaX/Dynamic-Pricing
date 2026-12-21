@@ -98,7 +98,7 @@ function ItemCard({ r, selected, delay }: { r: RecSummary; selected: boolean; de
           <StatusTag status={r.is_expired ? "EXPIRED" : r.status} />
         )}
       </div>
-      <div className="why">{Competitor(r.scope.competitor_id)} is <b>{pct(r.gap_pct)} cheaper</b> · {r.persistent_days} days</div>
+      <div className="why">Our unit price <b>+{pct(r.gap_pct)}</b> above {Competitor(r.scope.competitor_id)} · {r.persistent_days}d run</div>
       <div className="sugg">
         <span className={`tag ${r.recommended_option === "HOLD" ? "soft" : "fill"}`}>{optionLabel(r.recommended_option)}</span>
         <span className="muted num">
@@ -106,6 +106,9 @@ function ItemCard({ r, selected, delay }: { r: RecSummary; selected: boolean; de
         </span>
         {r.depends_on_unvalidated_assumption && (
           <span className="tag estimate" title="Depends on an unvalidated assumption">Assumption</span>
+        )}
+        {(r.has_revision_conflict || r.has_feasible_option === false) && (
+          <span className="tag done-rej" title="Blocked for approval">Blocked</span>
         )}
       </div>
     </a>

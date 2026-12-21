@@ -13,14 +13,27 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from agents.competitive.graph import run as run_agent
-from api.main import create_app
+from api.main import create_app, get_principal
 from infra import audit
+from infra.auth import Principal
 from infra.db import get_engine
 from infra.settings import get_settings
 
 pytestmark = pytest.mark.integration
 
 EXPIRES_AT = datetime(2026, 12, 6, 23, 59, 0, tzinfo=UTC)
+TEST_PRINCIPAL = Principal(
+    actor_id="simulated:test.pricing.manager",
+    role="pricing_manager",
+    allowed_categories=None,
+    simulated=True,
+)
+
+
+def _client(db_url: str) -> TestClient:
+    app = create_app(db_url)
+    app.dependency_overrides[get_principal] = lambda: TEST_PRINCIPAL
+    return TestClient(app)
 
 
 @contextmanager
@@ -79,7 +92,7 @@ def _status_and_expired_audits(db_url: str, rid: str) -> tuple[str, int, bool]:
 
 def test_before_expiry_allows_approve(seeded_db, monkeypatch):
     rid = _insert_rec(seeded_db)
-    client = TestClient(create_app(seeded_db))
+    client = _client(seeded_db)
     with business_clock(monkeypatch, (EXPIRES_AT - timedelta(seconds=1)).isoformat()):
         detail = client.get(f"/api/recommendations/{rid}").json()
         assert detail["is_expired"] is False
@@ -92,7 +105,7 @@ def test_before_expiry_allows_approve(seeded_db, monkeypatch):
 
 def test_at_expiry_commits_expired_and_returns_409(seeded_db, monkeypatch):
     rid = _insert_rec(seeded_db)
-    client = TestClient(create_app(seeded_db))
+    client = _client(seeded_db)
     with business_clock(monkeypatch, EXPIRES_AT.isoformat()):
         detail = client.get(f"/api/recommendations/{rid}").json()
         assert detail["is_expired"] is True
@@ -107,7 +120,7 @@ def test_at_expiry_commits_expired_and_returns_409(seeded_db, monkeypatch):
 
 def test_after_expiry_reject_commits_expired_once(seeded_db, monkeypatch):
     rid = _insert_rec(seeded_db)
-    client = TestClient(create_app(seeded_db))
+    client = _client(seeded_db)
     with business_clock(monkeypatch, (EXPIRES_AT + timedelta(days=1)).isoformat()):
         items = client.get("/api/recommendations").json()
         item = next(i for i in items if i["id"] == rid)

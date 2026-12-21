@@ -166,7 +166,7 @@ table.t .r { text-align: right; font-variant-numeric: tabular-nums; }
 /* ---------- decision bar ---------- */
 .decide { position: sticky; bottom: 16px; z-index: 3; background: var(--bg); border: 1.5px solid var(--ink); border-radius: 16px; padding: 16px 18px; box-shadow: 0 12px 32px rgba(0,0,0,.12); animation: fadeUp .5s .1s var(--ease) both; }
 .decide-row { display: flex; gap: 12px; align-items: stretch; }
-.decide textarea { flex: 1; border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font: inherit; resize: none; min-height: 46px; transition: border-color .2s, box-shadow .2s; }
+.decide textarea { flex: 1; border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font: inherit; line-height: 1.4; resize: none; min-height: 48px; overflow-y: auto; transition: border-color .2s, box-shadow .2s; }
 .decide textarea:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
 .chip { border: 1px solid var(--line-2); background: var(--bg); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; transition: border-color .15s, background .15s, transform .15s; }

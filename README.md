@@ -22,11 +22,11 @@ The Pricing Assistant changes this:
 
 ### What v1 does, in one example
 
-> The Discounter has sold *Milk Chocolate Bar 100g* **11.2% cheaper** than us for **8 days in a row**.
-> The assistant compares three options over the next 4 weeks: *keep our price*, *match theirs*, and *go below*.
-> Going below would break two pricing rules, so it is not allowed. Matching is expected to earn the most profit:
-> **about £853 (8 in 10 outcomes between £692 and £1,040) vs £554 if we do nothing.**
-> Suggestion: **lower the price from £0.99 to £0.89.** A pricing manager approves it with the reason "Gap has lasted too long", and the decision appears in the history.
+> On *Milk Chocolate Bar 100g*, our unit price has been **11.2% above** The Discounter's for **8 consecutive days** (their price is **10.1% below** ours).
+> The assistant compares three conditional model scenarios over the next 4 weeks: *keep our price*, *match theirs*, and *go below*.
+> Going below would break two pricing rules, so it is not allowed. Matching has the highest P50 estimated gross margin:
+> **about £853 (P10–P90 scenario range £692 to £1,040) vs £554 if we do nothing.**
+> Suggestion: **lower the price from £0.99 to £0.89.** A pricing manager approves it with the reason "Gap has lasted too long", and the decision appears in the history. Decision recorded. No store price changed.
 
 ---
 

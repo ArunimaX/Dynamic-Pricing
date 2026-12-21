@@ -19,9 +19,9 @@ function useHash() {
 
 const HOW = [
   ["We watch competitors", "Their shelf prices are checked every day."],
-  ["We spot real gaps", "Only when a rival stays cheaper for several days in a row."],
-  ["We test the options", "Keep, match or go lower: we estimate the profit of each."],
-  ["You decide", "Nothing changes in store until you approve, with a reason."],
+  ["We spot real gaps", "Only when our unit price stays above a rival for consecutive calendar days."],
+  ["We test the options", "Keep, match or go lower: conditional model scenarios with exact policy checks."],
+  ["You decide", "Decision recorded. No store price changed."],
 ];
 
 function HowItWorks({ onClose }: { onClose: () => void }) {
@@ -41,6 +41,7 @@ function HowItWorks({ onClose }: { onClose: () => void }) {
 export function App() {
   const hash = useHash();
   const health = useApi(() => api.health(), [], 10_000);
+  const me = useApi(() => api.me(), []);
   const now = useNow(1000);
   const [showHow, setShowHow] = useState(localStorage.getItem("hideHow") !== "1");
   const rec = hash.match(/^#\/rec\/([0-9a-f-]{36})$/);
@@ -57,6 +58,12 @@ export function App() {
         </a>
         <a href="#/history" className={`nav ${page === "history" ? "active" : ""}`}>History</a>
         <div className="spacer" />
+        {me.data?.simulated && (
+          <span className="tag soft" style={{ marginRight: 10 }}
+                title="Local demo identity only — not real authentication">
+            Simulated demo · {me.data.actor_id}
+          </span>
+        )}
         {!showHow && <button className="icon-btn" onClick={() => toggleHow(true)}>How it works</button>}
         <div className={`live ${health.error ? "off" : ""}`} style={{ marginLeft: 14 }}
              title={health.data ? `Prices as of ${health.data.latest_data_date}` : undefined}>

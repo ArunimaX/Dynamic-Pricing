@@ -30,6 +30,9 @@ def main() -> None:
     recs = final.get("recommendations", [])
     print(f"as_of={as_of}  candidates={len(final.get('candidates', []))}  "
           f"emitted={len(final.get('emitted', []))}  duplicates_skipped={final.get('skipped_duplicates', 0)}  "
+          f"conflicts={len(final.get('revision_conflicts', []))}  "
+          f"blocked={len(final.get('blocked', []))}  "
+          f"quarantined={len(final.get('quarantined', []))}  "
           f"expired={final.get('expired_count', 0)}")
     print(f"llm: {final.get('llm_status', 'not called (no candidates)')}")
     for r in recs:

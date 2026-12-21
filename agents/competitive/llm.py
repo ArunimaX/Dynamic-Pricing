@@ -1,14 +1,11 @@
-"""The LLM edge (DP-3): LangChain → local Ollama model writes the explanation text.
+"""The LLM edge (DP-3): LangChain → local Ollama model writes optional wording.
 
-LangChain vs LangGraph, in one line each:
-- LangChain gives a common interface to LLMs (`ChatOllama`, `ChatAnthropic` … all have
-  `.invoke(messages)`), plus prompt templates that fill in variables.
-- LangGraph wires steps (nodes) into a graph with shared state. Our graph calls this
-  LangChain code from its `explain` node.
-
-Safety net: the LLM never computes anything. We give it the numbers, then check that
-every number in its answer is one we gave it (groundedness). If the check fails, Ollama
-is off, or the per-run budget is spent, we use the deterministic template instead.
+Safety net: the LLM never computes anything and is never authoritative. We verify both:
+1. Groundedness: every number in the LLM answer appears in the computed facts.
+2. Semantics: no action reversal (e.g. HOLD vs MATCH), no invented certainty language,
+   and no swapped numbers bound to wrong units/labels.
+If either check fails, Ollama is off, or the per-run budget is spent, we use the
+deterministic template instead.
 """
 import hashlib
 import re
@@ -27,6 +24,12 @@ from infra.settings import get_settings
 PROMPT_ID = "competitive_explain_v1"
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / f"{PROMPT_ID}.md"
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+_CERTAINTY_RE = re.compile(
+    r"\b(guarantee[sd]?|definitely|certainly|100%\s+certain|no\s+risk|risk[- ]free|"
+    r"proven\s+to|sure\s+to|always\s+earns?|will\s+certainly)\b",
+    re.IGNORECASE,
+)
 
 
 def load_prompt() -> tuple[ChatPromptTemplate, str]:
@@ -66,6 +69,57 @@ def is_grounded(text: str, facts: dict[str, str]) -> tuple[bool, set[Decimal]]:
     return not unknown, unknown
 
 
+def verify_semantics(text: str, facts: dict[str, str]) -> tuple[bool, list[str]]:
+    """Reject paraphrases that reverse the action, invent certainty, or swap existing numbers."""
+    issues: list[str] = []
+    lower = text.lower()
+    option = facts.get("option", "").upper()
+
+    # 1. Invented certainty
+    if _CERTAINTY_RE.search(text):
+        issues.append("invented certainty phrasing detected")
+
+    # 2. Action reversal
+    rec_clause = re.search(
+        r"(?:recommend|suggest|should|action[:\s]+)\s+([^.;]{0,50})", lower
+    )
+    clause = rec_clause.group(1) if rec_clause else ""
+    if option == "HOLD" and clause:
+        if re.search(r"\b(match(?:ing)?|cut(?:ting)?|lower(?:ing)?|drop(?:ping)?|beat(?:ing)?)\b", clause):
+            issues.append(f"action reversal: facts say HOLD but text says {clause!r}")
+    elif option == "MATCH" and clause:
+        if re.search(r"\b(hold(?:ing)?|keep(?:ing)?|beat(?:ing)?)\b", clause):
+            issues.append(f"action reversal: facts say MATCH but text says {clause!r}")
+    elif option == "BEAT" and clause:
+        if re.search(r"\b(hold(?:ing)?|keep(?:ing)?|match(?:ing)?)\b", clause):
+            issues.append(f"action reversal: facts say BEAT but text says {clause!r}")
+
+    # 3. Swapped existing numbers (unit/role swaps)
+    gap = facts.get("gap_pct", "")
+    days = facts.get("days", "")
+    if gap and days and Decimal(gap) != Decimal(days):
+        if re.search(rf"\b{re.escape(gap)}\s+days?\b", lower):
+            issues.append(f"swapped number: gap_pct {gap} used as days")
+        if re.search(rf"\b{re.escape(days)}\s*%", lower):
+            issues.append(f"swapped number: days {days} used as percentage")
+
+    margin_p50 = facts.get("margin_p50", "")
+    hold_p50 = facts.get("hold_margin_p50", "")
+    if option != "HOLD" and margin_p50 and hold_p50 and Decimal(margin_p50) != Decimal(hold_p50):
+        if re.search(rf"£?\s*{re.escape(margin_p50)}\s+if\s+we\s+hold", lower):
+            issues.append("swapped number: selected margin attributed to HOLD")
+        if re.search(rf"estimated\s+(?:gross\s+)?(?:margin|profit)?\s*[:\s]*£?\s*{re.escape(hold_p50)}\s+vs\s+£?\s*{re.escape(margin_p50)}\s+if\s+we\s+hold", lower):
+            issues.append("swapped number: HOLD and selected margins reversed")
+
+    our_p = facts.get("our_price", "")
+    their_p = facts.get("their_price", "")
+    if our_p and their_p and Decimal(our_p) != Decimal(their_p):
+        if re.search(rf"\bour\s+(?:price\s+)?£\s*{re.escape(their_p)}\b", lower):
+            issues.append("swapped number: competitor price labelled as our price")
+
+    return not issues, issues
+
+
 def explain(facts: dict[str, str], llm: BaseChatModel | None, model_name: str,
             calls_left: int) -> tuple[str, str, dict[str, Any] | None]:
     """Returns (narrative, narrative_source, llm_log_row or None)."""
@@ -92,4 +146,8 @@ def explain(facts: dict[str, str], llm: BaseChatModel | None, model_name: str,
     if not grounded or not text:
         return template, "template", {**log, "status": "UNGROUNDED",
                                       "error": f"numbers not in facts: {sorted(map(str, unknown))}"}
+    sem_ok, sem_issues = verify_semantics(text, facts)
+    if not sem_ok:
+        return template, "template", {**log, "status": "UNGROUNDED",
+                                      "error": "semantic check failed: " + "; ".join(sem_issues)}
     return text, "llm", {**log, "status": "OK"}

@@ -106,12 +106,17 @@ class Recommendation(_Strict):
 class DecisionRequest(_Strict):
     """What a human sends to approve or reject (MVP-2: a reason is mandatory).
 
-    shown_checksum = sha256 of the recommendation the reviewer was looking at. If the
-    recommendation changed since, the API refuses, so nobody approves what they did not see.
+    `shown_checksum` may be omitted ONLY at parse time so the service can enforce expiry
+    precedence (409 + single committed expiry audit); missing checksum on a fresh pending
+    record is rejected inside the service with HTTP 422 before any write.
+
+    `actor` is kept for legacy payload compatibility only and is NEVER trusted by the
+    server for authorization or audit attribution.
     """
     reason: str = Field(min_length=3, max_length=2000)
     actor: str = Field(default="pricing.manager", min_length=1, max_length=100)
     shown_checksum: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    acknowledge_unvalidated_assumptions: bool = False
 
     @field_validator("reason")
     @classmethod
