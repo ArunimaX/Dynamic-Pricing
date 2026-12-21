@@ -95,7 +95,8 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             elasticity_mean=prior["mean"] * mult, elasticity_sd=prior["sd"] * mult,
             horizon_days=p["horizon_days"],
             beat_pct=Decimal(str(p["beat_pct"])), draws=p["monte_carlo"]["draws"], seed=p["monte_carlo"]["seed"],
-            halo_margin_per_extra_unit=Decimal(str(p["kvi_halo_margin_per_extra_unit_gbp"])) if prod["is_kvi"] else Decimal("0"))
+            halo_margin_per_extra_unit=Decimal(str(p["kvi_halo_margin_per_extra_unit_gbp"])) if prod["is_kvi"] else Decimal("0"),
+            hold_weekly_erosion_pct=Decimal(str(p["hold_weekly_erosion_pct"])))
         chosen, checks = eng.choose_option(
             options, prod["our_price"], margin_floor_pct=Decimal(str(p["margin_floor_pct"])),
             max_price_step_pct=Decimal(str(p["max_price_step_pct"])))
@@ -107,6 +108,7 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             "their_pack": best["latest"]["pack_size"], "gap_pct": best["gap_pct"], "gaps": best["gaps"],
             "persist_days": best["persist_days"], "options": options, "chosen": chosen, "checks": checks,
             "confidence": eng.confidence(best["persist_days"], best["gap_pct"]),
+            "hold_weekly_erosion_pct": Decimal(str(p["hold_weekly_erosion_pct"])),
         })
     return {"candidates": candidates}
 
