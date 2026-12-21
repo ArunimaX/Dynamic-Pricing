@@ -1,7 +1,7 @@
 """The Competitive agent as a LangGraph graph.
 
     START → gather → compute ─(candidates)→ explain → validate → emit → END
-                        ├────(blocked/quarantined only)────────→ emit → END
+                        ├────(blocked/quarantined/has_data)────→ emit → END
                         └────(nothing found)───────────────────→ END
 
 Policy snapshot is validated and frozen ONCE per cycle and passed through gather, compute,
@@ -49,6 +49,7 @@ class AgentState(TypedDict, total=False):
     emitted: list[str]
     skipped_duplicates: int
     revision_conflicts: list[dict[str, Any]]
+    invalidated: list[dict[str, Any]]
     blocked_logged: int
     expired_count: int
     llm_status: str
@@ -65,6 +66,14 @@ def _resolve_snapshot(state: AgentState) -> PolicySnapshot:
     if state.get("policy") is not None:
         return snapshot_from_dict("competitive", state["policy"])
     return load_policy_snapshot("competitive")
+
+
+def _policy_assumptions(p: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kvi_halo_margin_per_extra_unit_gbp": str(p["kvi_halo_margin_per_extra_unit_gbp"]),
+        "kvi_elasticity_multiplier": str(p["kvi_elasticity_multiplier"]),
+        "hold_weekly_erosion_pct": str(p["hold_weekly_erosion_pct"]),
+    }
 
 
 # ---------------------------------------------------------------- nodes
@@ -96,6 +105,7 @@ def compute_node(state: AgentState) -> dict[str, Any]:
     erosion = Decimal(str(p["hold_weekly_erosion_pct"]))
     has_sales_cov = "sales_coverage" in g
     has_our_series = "our_price_series" in g
+    assumptions = _policy_assumptions(p)
 
     candidates: list[dict[str, Any]] = []
     blocked: list[dict[str, Any]] = []
@@ -103,14 +113,12 @@ def compute_node(state: AgentState) -> dict[str, Any]:
 
     for prod in sorted(g["products"], key=lambda x: x["sku"]):
         sku = prod["sku"]
-        # 1. Own price on as_of must exist
         if prod.get("our_price") is None:
             quarantined.append({
                 "sku": sku, "competitor_id": None, "reason": "MISSING_OWN_PRICE",
                 "detail": f"missing our_price on {as_of.isoformat()}",
             })
             continue
-        # 2. Validate full sales coverage at (sku, store_id, sales_date) grain when available
         if has_sales_cov:
             cov = g["sales_coverage"].get(sku)
             expected_rows = g.get("expected_sales_rows", 0)
@@ -124,7 +132,6 @@ def compute_node(state: AgentState) -> dict[str, Any]:
                 })
                 continue
 
-        # 3. Align own and competitor price observations by calendar date
         own_rows = (
             g["our_price_series"].get(sku, [])
             if has_our_series
@@ -201,7 +208,25 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             cost=prod["cost"],
         )
 
-        # Infeasible fallback HOLD must NEVER enter the approvable queue
+        # Compute deterministic SKU-scoped evidence fingerprint
+        comp_for_sku = g.get("competitor_by_sku", {}).get(sku) or {
+            cid: rows for (s, cid), rows in g["competitor_series"].items() if s == sku
+        }
+        rec_ev_fp = data.compute_recommendation_evidence_fingerprint(
+            product=prod,
+            our_price_series=own_rows,
+            competitor_series=comp_for_sku,
+            sales_rows=g.get("sales_rows_by_sku", {}).get(sku, []),
+            sales_coverage=g.get("sales_coverage", {}).get(sku),
+            store_count=int(g.get("store_count", 0)),
+            window=g["window"],
+            sales_window=g["sales_window"],
+            policy_sha256=snap.sha256,
+            engine_version=eng.MODEL_VERSION,
+            seed=p["monte_carlo"]["seed"],
+            assumptions=assumptions,
+        )
+
         if not selection.has_feasible_option:
             blocked.append({
                 "sku": sku,
@@ -217,7 +242,9 @@ def compute_node(state: AgentState) -> dict[str, Any]:
                 ],
                 "policy_version": snap.version,
                 "policy_sha256": snap.sha256,
-                "data_fingerprint": g.get("data_fingerprint", ""),
+                "cycle_data_fingerprint": g.get("cycle_data_fingerprint", g.get("data_fingerprint", "")),
+                "recommendation_evidence_fingerprint": rec_ev_fp,
+                "data_fingerprint": rec_ev_fp,
             })
             continue
 
@@ -270,6 +297,8 @@ def compute_node(state: AgentState) -> dict[str, Any]:
             "depends_on_unvalidated_assumption": depends_on_halo,
             "unvalidated_assumptions": unvalidated,
             "halo_sensitivity": halo_sensitivity,
+            "recommendation_evidence_fingerprint": rec_ev_fp,
+            "cycle_data_fingerprint": g.get("cycle_data_fingerprint", g.get("data_fingerprint", "")),
         })
 
     candidates.sort(key=lambda c: (c["sku"], c["competitor_id"]))
@@ -287,7 +316,10 @@ def compute_node(state: AgentState) -> dict[str, Any]:
 def route_after_compute(state: AgentState) -> str:
     if state.get("candidates"):
         return "explain"
-    if state.get("blocked") or state.get("quarantined"):
+    # Still route to emit when data was gathered (even with 0 candidates) so stale pending recs
+    # whose evidence no longer qualifies get invalidated durably.
+    g = state.get("gathered") or {}
+    if state.get("blocked") or state.get("quarantined") or any(p.get("our_price") is not None for p in g.get("products", [])):
         return "emit"
     return END
 
@@ -324,14 +356,15 @@ def validate_node(state: AgentState) -> dict[str, Any]:
     p = snap.as_mutable_dict()
     g = state["gathered"]
     as_of_ts = datetime.combine(state["as_of"], time(23, 59), tzinfo=UTC)
-    data_fp = g.get("data_fingerprint", "")
-    snapshot_id = (
-        f"{g['world_version']}@{state['as_of']}#{data_fp[:12]}"
-        if data_fp else f"{g['world_version']}@{state['as_of']}"
-    )
+    cycle_fp = g.get("cycle_data_fingerprint", g.get("data_fingerprint", ""))
     recs, errors = [], list(state.get("errors", []))
     for c in state["candidates"]:
         try:
+            rec_ev_fp = c["recommendation_evidence_fingerprint"]
+            snapshot_id = (
+                f"{g['world_version']}@{state['as_of']}#{rec_ev_fp[:12]}"
+                if rec_ev_fp else f"{g['world_version']}@{state['as_of']}"
+            )
             impacts = [
                 ImpactValue(option_name=o.name, metric=metric, kind=ImpactKind.ESTIMATE,
                             p10=vals[0], p50=vals[1], p90=vals[2], unit=unit,
@@ -352,7 +385,7 @@ def validate_node(state: AgentState) -> dict[str, Any]:
                 scope={"sku": c["sku"], "name": c["name"], "category": c["category"],
                        "competitor_id": c["competitor_id"], "is_kvi": c["is_kvi"]},
                 proposal={
-                    "proposal_schema_version": "1.1.0",
+                    "proposal_schema_version": "1.2.0",
                     "recommended_option": c["chosen"].name,
                     "current_price": str(c["our_price"]), "new_price": str(c["chosen"].new_price),
                     "competitor_price": str(c["their_price"]), "competitor_pack": str(c["their_pack"]),
@@ -363,6 +396,8 @@ def validate_node(state: AgentState) -> dict[str, Any]:
                     "competitor_discount_pct": str(c["competitor_discount_pct"]),
                     "persistent_days": c["persist_days"],
                     "days_at_or_above_threshold": c["days_at_or_above_threshold"],
+                    "lookback_days": p["lookback_days"],
+                    "sales_window_days": p["sales_window_days"],
                     "horizon_days": p["horizon_days"],
                     "gap_history_pct": gap_history_pct,
                     "gap_history": gap_history,
@@ -378,7 +413,9 @@ def validate_node(state: AgentState) -> dict[str, Any]:
                     "policy_sha256": snap.sha256,
                     "engine_version": eng.MODEL_VERSION,
                     "seed": p["monte_carlo"]["seed"],
-                    "data_fingerprint": data_fp,
+                    "cycle_data_fingerprint": cycle_fp,
+                    "recommendation_evidence_fingerprint": rec_ev_fp,
+                    "data_fingerprint": rec_ev_fp,
                     "options": [{
                         "name": o.name,
                         "new_price": str(o.new_price),
@@ -413,13 +450,13 @@ def validate_node(state: AgentState) -> dict[str, Any]:
                 as_of_date=state["as_of"],
                 expires_at=as_of_ts + timedelta(days=p["recommendation_ttl_days"]),
             ))
-        except Exception as exc:  # a bad item must not sink the whole cycle
+        except Exception as exc:
             errors.append(f"{c.get('sku')}: {exc}")
     return {"recommendations": recs, "errors": errors}
 
 
 def emit_node(state: AgentState) -> dict[str, Any]:
-    """Write recommendations + impacts + audit rows + conflicts + blocked exclusions in ONE transaction."""
+    """Write recommendations + impacts + audit rows + conflicts + stale invalidations in ONE transaction."""
     result = store.save(
         _engine(state),
         state.get("recommendations", []),
@@ -430,11 +467,13 @@ def emit_node(state: AgentState) -> dict[str, Any]:
         quarantine_counts=state.get("quarantine_counts", {}),
         cycle_id=state.get("cycle_id"),
         as_of=state.get("as_of"),
+        reconcile_stale=True,
     )
     return {
         "emitted": result["emitted"],
         "skipped_duplicates": result["skipped_duplicates"],
         "revision_conflicts": result["revision_conflicts"],
+        "invalidated": result["invalidated"],
         "blocked_logged": result["blocked_logged"],
     }
 

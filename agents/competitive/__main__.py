@@ -31,6 +31,7 @@ def main() -> None:
     print(f"as_of={as_of}  candidates={len(final.get('candidates', []))}  "
           f"emitted={len(final.get('emitted', []))}  duplicates_skipped={final.get('skipped_duplicates', 0)}  "
           f"conflicts={len(final.get('revision_conflicts', []))}  "
+          f"invalidated={len(final.get('invalidated', []))}  "
           f"blocked={len(final.get('blocked', []))}  "
           f"quarantined={len(final.get('quarantined', []))}  "
           f"expired={final.get('expired_count', 0)}")

@@ -1,25 +1,30 @@
 """All database access for the API. Plain SQL so every query is visible.
 
-Phase 1E guarantees in `decide()`:
+Phase 1E-A1 guarantees in `decide()`:
 - Single transaction with consistent lock ordering (per-SKU advisory lock -> rec row FOR UPDATE).
+- Authorization runs FIRST after locking/finding the recommendation, BEFORE expiry mutation,
+  status/clock/checksum checks, or audit writes (unauthorized reviewer cannot expire another category).
 - Single business timestamp read inside the transaction; missing clock -> 503 (never wall time).
 - Exact expiry precedence: expired PENDING item commits EXPIRED + single audit row -> 409
   even when shown_checksum is omitted.
 - Fresh PENDING item requires valid shown_checksum (missing -> 422, mismatch -> 409).
-- Approvals revalidate open revision conflicts, hard constraints (exact Decimal), policy snapshot,
-  source price freshness, overlapping same-SKU national price approvals, and risk acknowledgement.
-- Authorized rejection remains available for blocked/stale pending items.
-- Actor ALWAYS comes from the server-side principal, never from the client body.
+- Material price changes NEVER bypass incomplete/legacy checks and NEVER silently fall back
+  to historical proposal values when live DB inputs are missing.
+- Live competitor evidence, pack size, persistence streak, winning competitor, sales coverage,
+  unit cost, own price, market date, policy snapshot, and invalidation/conflict state are ALL
+  revalidated transactionally at approval time with explicit machine-readable `reason_codes`.
 """
 import hashlib
+from collections import Counter
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import Connection, Engine, text
 
+from agents.competitive import data as comp_data
 from engines import competitive as eng
 from infra import audit, clock
 from policy import load_policy_snapshot
@@ -27,7 +32,9 @@ from policy import load_policy_snapshot
 REC_COLUMNS = """r.id, r.cycle_id, r.agent, r.action_type, r.scope_key, r.scope, r.proposal, r.evidence,
                  r.constraints_checked, r.confidence, r.narrative, r.narrative_source, r.model_versions,
                  r.data_snapshot_id, r.as_of_date, r.schema_version, r.status, r.created_at, r.expires_at,
-                 r.policy_sha256, r.data_fingerprint, r.content_checksum"""
+                 r.policy_sha256, r.data_fingerprint, r.cycle_data_fingerprint,
+                 r.recommendation_evidence_fingerprint, r.content_checksum,
+                 r.invalidated_at, r.invalidation_reason"""
 
 _DISPLAY_ONLY_KEYS = frozenset({
     "status",
@@ -37,12 +44,15 @@ _DISPLAY_ONLY_KEYS = frozenset({
     "business_now",
     "approvable",
     "blocked_reason",
+    "reason_codes",
     "revision_conflict",
     "stale_reasons",
     "legacy_unchecked",
     "requires_risk_ack",
     "policy_current_sha256",
     "execution_status",
+    "invalidated_at",
+    "invalidation_reason",
 })
 
 
@@ -51,7 +61,9 @@ class NotFound(Exception):
 
 
 class Conflict(Exception):
-    pass
+    def __init__(self, message: str, *, reason_codes: list[str] | None = None):
+        super().__init__(message)
+        self.reason_codes = reason_codes or []
 
 
 class ChecksumRequired(Exception):
@@ -102,6 +114,54 @@ def _open_revision_conflict(conn: Connection, rec_id: UUID) -> dict[str, Any] | 
     return _jsonable(dict(row)) if row else None
 
 
+def _policy_assumptions(p: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kvi_halo_margin_per_extra_unit_gbp": str(p["kvi_halo_margin_per_extra_unit_gbp"]),
+        "kvi_elasticity_multiplier": str(p["kvi_elasticity_multiplier"]),
+        "hold_weekly_erosion_pct": str(p["hold_weekly_erosion_pct"]),
+    }
+
+
+def _evaluate_live_winning_competitor(
+    live_ev: dict[str, Any], as_of: date, policy_data: dict[str, Any]
+) -> tuple[str | None, str | None]:
+    prod = live_ev.get("product")
+    if prod is None:
+        return None, "MISSING_LIVE_PRODUCT_METADATA"
+    threshold = Decimal(str(policy_data["gap_threshold_pct"]))
+    lookback_days = int(policy_data["lookback_days"])
+    min_days = int(policy_data["persistence_min_days"])
+    best: dict[str, Any] | None = None
+    for comp_id, rows in sorted(live_ev["competitor_series"].items()):
+        try:
+            al = eng.align_dated_observations(
+                own_rows=live_ev["our_price_series"],
+                comp_rows=rows,
+                as_of=as_of,
+                lookback_days=lookback_days,
+                threshold_pct=threshold,
+                our_unit=prod["unit"],
+                our_pack=prod["pack_size"],
+            )
+        except ValueError:
+            return None, "EVIDENCE_QUARANTINED"
+        if al.quarantine_reason is not None:
+            continue
+        if al.trailing_run < min_days:
+            continue
+        cand = {
+            "competitor_id": comp_id,
+            "gap_exact_num": al.current_gap_exact_num,
+            "gap_exact_den": al.current_gap_exact_den,
+            "persist_days": al.trailing_run,
+        }
+        if best is None or eng.compare_competitor_candidates(cand, best):
+            best = cand
+    if best is None:
+        return None, "EVIDENCE_NO_LONGER_QUALIFIES"
+    return str(best["competitor_id"]), None
+
+
 def evaluate_approvability(
     conn: Connection,
     detail: dict[str, Any],
@@ -109,117 +169,250 @@ def evaluate_approvability(
     *,
     include_overlap: bool = False,
 ) -> dict[str, Any]:
-    """Server-side guard checking constraints, consistency, revision conflicts, freshness,
-    policy snapshot, and overlapping national price approvals."""
+    """Server-side guard checking completeness, constraints, invalidation, conflicts,
+    live competitor/sales/price/cost/product freshness, policy snapshot, and overlap."""
     proposal = detail.get("proposal") or {}
     scope = detail.get("scope") or {}
     sku = scope.get("sku")
+    comp_id = scope.get("competitor_id")
     rec_id = UUID(str(detail["id"]))
     rec_opt = proposal.get("recommended_option")
     options = proposal.get("options") or []
     checks = detail.get("constraints_checked") or []
+    evidence = detail.get("evidence") or []
+    as_of_raw = detail.get("as_of_date")
+    as_of = date.fromisoformat(str(as_of_raw)) if as_of_raw else None
+
+    reason_codes: list[str] = []
     stale_reasons: list[str] = []
     blocked_reasons: list[str] = []
     legacy_unchecked = False
 
-    # 1. Open revision conflict
+    def _add(code: str, msg: str, *, stale: bool = False) -> None:
+        if code not in reason_codes:
+            reason_codes.append(code)
+        (stale_reasons if stale else blocked_reasons).append(msg)
+
+    # 1. Agent-recorded durable stale-evidence invalidation
+    if detail.get("invalidated_at") or detail.get("invalidation_reason"):
+        _add(
+            "INVALIDATED_BY_AGENT",
+            f"recommendation invalidated: {detail.get('invalidation_reason') or 'stale evidence'}",
+            stale=True,
+        )
+
+    # 2. Open revision conflict
     conflict = _open_revision_conflict(conn, rec_id)
     if conflict is not None:
-        stale_reasons.append(f"revision conflict open: {conflict['conflict_reason']}")
+        _add("REVISION_CONFLICT_OPEN", f"revision conflict open: {conflict['conflict_reason']}", stale=True)
 
-    # 2. Explicit infeasible/blocked marker
+    # 3. Explicit infeasible/blocked marker
     if proposal.get("has_feasible_option") is False or proposal.get("blocked") is True:
-        blocked_reasons.append(
-            proposal.get("blocked_reason") or "no permitted options pass hard policy constraints"
+        _add(
+            "NO_FEASIBLE_OPTION",
+            proposal.get("blocked_reason") or "no permitted options pass hard policy constraints",
         )
 
-    # 3. Consistency between recommended_option, options, and new_price
-    selected_opt_obj = None
-    if options:
-        matches = [o for o in options if o.get("name") == rec_opt]
-        if not matches:
-            blocked_reasons.append(f"inconsistent proposal: recommended_option {rec_opt!r} not in options")
-        else:
-            selected_opt_obj = matches[0]
-            if selected_opt_obj.get("passes_guardrails") is False:
-                blocked_reasons.append(f"selected option {rec_opt!r} failed guardrails")
-            if (
-                proposal.get("new_price") is not None
-                and selected_opt_obj.get("new_price") is not None
-                and Decimal(str(selected_opt_obj["new_price"])) != Decimal(str(proposal["new_price"]))
-            ):
-                blocked_reasons.append(
-                    f"inconsistent proposal: new_price {proposal['new_price']} != option price {selected_opt_obj['new_price']}"
-                )
-
-    # 4. Failing / absent / incomplete constraints_checked for the SELECTED option only
-    # (A failed non-selected alternative MUST NOT reject a safe winner.)
-    selected_checks = [c for c in checks if str(c.get("rule_id", "")).startswith(f"{rec_opt}:")]
-    failed_selected = [c for c in selected_checks if c.get("passed") is not True]
-    if failed_selected:
-        blocked_reasons.append(
-            "selected option failed hard constraint(s): "
-            + "; ".join(f"{c.get('rule_id')} ({c.get('detail')})" for c in failed_selected)
-        )
-
-    requires_strict_checks = bool(
+    # 4. Determine whether this is a material price change vs legacy no-action HOLD
+    curr_p_raw = proposal.get("current_price")
+    new_p_raw = proposal.get("new_price")
+    price_differs = (
+        curr_p_raw is not None
+        and new_p_raw is not None
+        and Decimal(str(curr_p_raw)) != Decimal(str(new_p_raw))
+    )
+    is_material_price_change = bool(
+        (rec_opt is not None and rec_opt != "HOLD")
+        or price_differs
+        or (detail.get("action_type") == "PRICE_CHANGE")
+    )
+    is_structured_rec = bool(
         options
         or proposal.get("unit_cost") is not None
         or proposal.get("proposal_schema_version") is not None
     )
-    if requires_strict_checks:
-        present_rules = {str(c.get("rule_id", "")).split(":", 1)[1] for c in selected_checks if ":" in str(c.get("rule_id", ""))}
-        missing_rules = sorted(eng.REQUIRED_RULES - present_rules)
+    requires_strict_validation = is_material_price_change or is_structured_rec
+
+    # 5. Consistency & completeness of options, prices, evidence, and policy
+    if is_material_price_change:
+        if not options:
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing options list")
+        if curr_p_raw is None or new_p_raw is None:
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing current_price or new_price")
+        if proposal.get("unit_cost") is None:
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing unit_cost")
+        if not evidence:
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing source evidence")
+        if not (detail.get("policy_sha256") or proposal.get("policy_sha256")):
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing policy_sha256")
+
+    if options:
+        matches = [o for o in options if o.get("name") == rec_opt]
+        if not matches:
+            _add("INCONSISTENT_PROPOSAL", f"inconsistent proposal: recommended_option {rec_opt!r} not in options")
+        elif len(matches) > 1:
+            _add("INCONSISTENT_PROPOSAL", f"inconsistent proposal: duplicate option {rec_opt!r}")
+        else:
+            sel = matches[0]
+            if sel.get("passes_guardrails") is False:
+                _add("CONSTRAINT_CHECK_FAILED", f"selected option {rec_opt!r} failed guardrails")
+            if (
+                new_p_raw is not None
+                and sel.get("new_price") is not None
+                and Decimal(str(sel["new_price"])) != Decimal(str(new_p_raw))
+            ):
+                _add(
+                    "INCONSISTENT_PROPOSAL",
+                    f"inconsistent proposal: new_price {new_p_raw} != option price {sel['new_price']}",
+                )
+
+    # 6. Constraint checks for SELECTED option (detect failed, missing, duplicated, contradictory)
+    selected_checks = [c for c in checks if str(c.get("rule_id", "")).startswith(f"{rec_opt}:")]
+    rule_results: dict[str, list[bool]] = {}
+    for c in selected_checks:
+        rid_str = str(c.get("rule_id", ""))
+        rule_key = rid_str.split(":", 1)[1] if ":" in rid_str else rid_str
+        rule_results.setdefault(rule_key, []).append(c.get("passed") is True)
+        if c.get("passed") is not True:
+            _add("CONSTRAINT_CHECK_FAILED", f"{rid_str} failed ({c.get('detail')})")
+
+    for rule_key, vals in sorted(rule_results.items()):
+        if len(vals) > 1:
+            if len(set(vals)) > 1:
+                _add("CONTRADICTORY_CONSTRAINT_CHECKS", f"contradictory constraint checks for {rec_opt}:{rule_key}")
+            else:
+                _add("DUPLICATE_CONSTRAINT_CHECKS", f"duplicate constraint checks for {rec_opt}:{rule_key}")
+
+    if requires_strict_validation:
+        missing_rules = sorted(eng.REQUIRED_RULES - set(rule_results.keys()))
         if missing_rules:
-            blocked_reasons.append(
-                f"incomplete constraint checks for {rec_opt!r}: missing {missing_rules}"
-            )
+            _add("INCOMPLETE_CONSTRAINT_CHECKS", f"incomplete constraint checks for {rec_opt!r}: missing {missing_rules}")
     elif not checks:
         legacy_unchecked = True
 
-    # 5. Policy snapshot freshness (re-check against live policy file)
+    # 7. Policy snapshot freshness
     current_snap = load_policy_snapshot("competitive")
     rec_policy_sha = detail.get("policy_sha256") or proposal.get("policy_sha256")
     if rec_policy_sha and rec_policy_sha != current_snap.sha256:
-        stale_reasons.append(
-            f"policy changed since recommendation was generated (rec={rec_policy_sha[:12]}, current={current_snap.sha256[:12]})"
+        _add(
+            "STALE_POLICY",
+            f"policy changed since recommendation was generated (rec={rec_policy_sha[:12]}, current={current_snap.sha256[:12]})",
+            stale=True,
         )
 
-    # 6. Source price freshness & live exact hard limits
-    if sku and now is not None:
+    # 8. Required live DB inputs — NO silent fallback to historical proposal values for structured/material recs
+    rec_ev_fp = detail.get("recommendation_evidence_fingerprint") or proposal.get("recommendation_evidence_fingerprint")
+    if now is None:
+        _add("MISSING_BUSINESS_CLOCK", "business clock unavailable; no price data exists", stale=True)
+    elif sku:
+        # 8a. Market date freshness (newer business date supersedes older pending recommendation)
+        if as_of is not None and as_of < now.date() and (rec_ev_fp or is_material_price_change):
+            _add(
+                "STALE_MARKET_DATE",
+                f"newer market date {now.date().isoformat()} supersedes recommendation as_of {as_of.isoformat()}",
+                stale=True,
+            )
+
+        live_prod = conn.execute(text("""
+            SELECT sku, name, category, pack_size, unit, cost, is_kvi
+            FROM core.product WHERE sku = :sku"""), {"sku": sku}).mappings().first()
+
         live_price_row = conn.execute(text("""
             SELECT price, price_date FROM facts.our_price
             WHERE sku = :sku AND price_date <= :d
             ORDER BY price_date DESC LIMIT 1"""), {"sku": sku, "d": now.date()}).mappings().first()
-        if live_price_row is not None and proposal.get("current_price") is not None:
-            if Decimal(str(live_price_row["price"])) != Decimal(str(proposal["current_price"])):
-                stale_reasons.append(
-                    f"current shelf price changed since proposal (proposal={proposal['current_price']}, live={live_price_row['price']})"
+
+        if requires_strict_validation:
+            if live_prod is None:
+                _add("MISSING_LIVE_PRODUCT_METADATA", f"missing live core.product row for {sku}", stale=True)
+            if live_price_row is None:
+                _add("MISSING_LIVE_OWN_PRICE", f"missing live facts.our_price row for {sku}", stale=True)
+            if live_prod is not None and live_prod["cost"] is None:
+                _add("MISSING_LIVE_UNIT_COST", f"missing live unit cost for {sku}", stale=True)
+
+        if live_price_row is not None and curr_p_raw is not None:
+            if Decimal(str(live_price_row["price"])) != Decimal(str(curr_p_raw)):
+                _add(
+                    "STALE_OWN_PRICE",
+                    f"current shelf price changed since proposal (proposal={curr_p_raw}, live={live_price_row['price']})",
+                    stale=True,
                 )
 
-        if proposal.get("new_price") is not None and proposal.get("current_price") is not None:
-            live_cost = conn.execute(
-                text("SELECT cost FROM core.product WHERE sku = :sku"), {"sku": sku}
-            ).scalar()
-            if (live_cost is not None and proposal.get("unit_cost") is not None
-                    and Decimal(str(live_cost)) != Decimal(str(proposal["unit_cost"]))):
-                stale_reasons.append(
-                    f"unit cost changed since proposal (proposal={proposal['unit_cost']}, live={live_cost})"
+        if live_prod is not None and proposal.get("unit_cost") is not None:
+            if Decimal(str(live_prod["cost"])) != Decimal(str(proposal["unit_cost"])):
+                _add(
+                    "STALE_UNIT_COST",
+                    f"unit cost changed since proposal (proposal={proposal['unit_cost']}, live={live_prod['cost']})",
+                    stale=True,
                 )
-            src_cost = live_cost if live_cost is not None else proposal.get("unit_cost")
-            if src_cost is not None:
-                live_checks = eng.check_exact_price_constraints(
-                    current_price=Decimal(str(live_price_row["price"])) if live_price_row else Decimal(str(proposal["current_price"])),
-                    proposed_price=Decimal(str(proposal["new_price"])),
-                    cost=Decimal(str(src_cost)),
-                    margin_floor_pct=Decimal(str(current_snap.data["margin_floor_pct"])),
-                    max_price_step_pct=Decimal(str(current_snap.data["max_price_step_pct"])),
-                )
-                for r in live_checks:
-                    if not r.passed:
-                        blocked_reasons.append(f"live policy check failed: {r.rule_id} ({r.detail})")
 
-    # 7. Overlapping national price change approval on same SKU (different competitors included)
+        # Live exact hard constraint check using LIVE values ONLY (never historical fallback when required)
+        if live_price_row is not None and live_prod is not None and new_p_raw is not None:
+            live_checks = eng.check_exact_price_constraints(
+                current_price=Decimal(str(live_price_row["price"])),
+                proposed_price=Decimal(str(new_p_raw)),
+                cost=Decimal(str(live_prod["cost"])),
+                margin_floor_pct=Decimal(str(current_snap.data["margin_floor_pct"])),
+                max_price_step_pct=Decimal(str(current_snap.data["max_price_step_pct"])),
+            )
+            for r in live_checks:
+                if not r.passed:
+                    _add("LIVE_CONSTRAINT_FAILED", f"live policy check failed: {r.rule_id} ({r.detail})")
+
+        # 8b. Live scoped competitor + sales evidence revalidation (P0!)
+        if as_of is not None and (rec_ev_fp or is_material_price_change):
+            lookback_days = int(proposal.get("lookback_days") or current_snap.data["lookback_days"])
+            sales_window_days = int(proposal.get("sales_window_days") or current_snap.data["sales_window_days"])
+            live_ev = comp_data.gather_sku_evidence(conn, sku, as_of, lookback_days, sales_window_days)
+
+            comp_rows = live_ev["competitor_series"].get(comp_id, []) if comp_id else []
+            has_comp_as_of = any(r["price_date"] == as_of for r in comp_rows)
+            if not has_comp_as_of:
+                _add(
+                    "MISSING_LIVE_COMPETITOR_EVIDENCE",
+                    f"missing live competitor_price for {sku}/{comp_id} on {as_of.isoformat()}",
+                    stale=True,
+                )
+            if not live_ev["sales_coverage"]["complete"]:
+                _add(
+                    "INCOMPLETE_LIVE_SALES_COVERAGE",
+                    f"incomplete live sales coverage for {sku}: "
+                    f"{live_ev['sales_coverage']['row_count']}/{live_ev['sales_coverage']['expected_rows']}",
+                    stale=True,
+                )
+            if rec_ev_fp and live_ev["product"] is not None:
+                live_ev_fp = comp_data.compute_recommendation_evidence_fingerprint(
+                    product=live_ev["product"],
+                    our_price_series=live_ev["our_price_series"],
+                    competitor_series=live_ev["competitor_series"],
+                    sales_rows=live_ev["sales_rows"],
+                    sales_coverage=live_ev["sales_coverage"],
+                    store_count=live_ev["store_count"],
+                    window=live_ev["window"],
+                    sales_window=live_ev["sales_window"],
+                    policy_sha256=current_snap.sha256,
+                    engine_version=eng.MODEL_VERSION,
+                    seed=current_snap.data["monte_carlo"]["seed"],
+                    assumptions=_policy_assumptions(current_snap.as_mutable_dict()),
+                )
+                if live_ev_fp != rec_ev_fp:
+                    _add(
+                        "STALE_COMPETITOR_OR_SALES_EVIDENCE",
+                        f"live scoped evidence changed for {sku} (rec={rec_ev_fp[:12]}, live={live_ev_fp[:12]})",
+                        stale=True,
+                    )
+            if has_comp_as_of and live_ev["sales_coverage"]["complete"] and live_ev["product"] is not None:
+                live_winner, win_err = _evaluate_live_winning_competitor(live_ev, as_of, current_snap.as_mutable_dict())
+                if win_err is not None:
+                    _add(win_err, f"live competitive evidence check failed for {sku}: {win_err}", stale=True)
+                elif comp_id and live_winner != comp_id:
+                    _add(
+                        "COMPETITOR_WINNER_CHANGED",
+                        f"winning competitor for {sku} changed from {comp_id} to {live_winner}",
+                        stale=True,
+                    )
+
+    # 9. Overlapping national price change approval on same SKU (different competitors included)
     if include_overlap and sku and now is not None and rec_opt != "HOLD":
         overlap = conn.execute(text("""
             SELECT id, scope_key, proposal->>'new_price' AS new_price, expires_at
@@ -232,14 +425,17 @@ def evaluate_approvability(
             ORDER BY created_at DESC
             LIMIT 1"""), {"sku": sku, "id": rec_id, "now": now}).mappings().first()
         if overlap is not None:
-            stale_reasons.append(
-                f"overlapping national price change already approved for {sku} ({overlap['scope_key']} at {overlap['new_price']})"
+            _add(
+                "OVERLAPPING_NATIONAL_PRICE_APPROVAL",
+                f"overlapping national price change already approved for {sku} ({overlap['scope_key']} at {overlap['new_price']})",
+                stale=True,
             )
 
     all_reasons = blocked_reasons + stale_reasons
     return {
         "approvable": not all_reasons,
         "blocked_reason": "; ".join(all_reasons) if all_reasons else None,
+        "reason_codes": reason_codes,
         "revision_conflict": conflict,
         "stale_reasons": stale_reasons,
         "legacy_unchecked": legacy_unchecked,
@@ -274,6 +470,7 @@ def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, A
     sql = f"""
         SELECT r.id, r.agent, r.action_type, r.scope_key, r.scope, r.status, r.confidence,
                r.narrative_source, r.as_of_date, r.created_at, r.expires_at,
+               r.invalidated_at, r.invalidation_reason,
                r.proposal->>'recommended_option' AS recommended_option,
                r.proposal->>'current_price' AS current_price,
                r.proposal->>'new_price' AS new_price,
@@ -285,8 +482,9 @@ def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, A
                    AS depends_on_unvalidated_assumption,
                COALESCE((r.proposal->>'has_feasible_option')::boolean, true)
                    AS has_feasible_option,
-               EXISTS (SELECT 1 FROM recs.revision_conflict rc
-                       WHERE rc.existing_recommendation_id = r.id AND rc.status = 'OPEN')
+               (r.invalidated_at IS NOT NULL OR EXISTS (
+                   SELECT 1 FROM recs.revision_conflict rc
+                   WHERE rc.existing_recommendation_id = r.id AND rc.status = 'OPEN'))
                    AS has_revision_conflict,
                i.p10 AS margin_p10, i.p50 AS margin_p50, i.p90 AS margin_p90, i.kind AS margin_kind
         FROM recs.recommendation r
@@ -371,40 +569,40 @@ def decide(
     acknowledge_unvalidated_assumptions: bool = False,
     authorize_category: Callable[[str | None], None] | None = None,
 ) -> dict[str, Any]:
-    """APPROVED or REJECTED in ONE transaction with strict precedence:
-    1. Lock SKU advisory lock -> lock recommendation row FOR UPDATE.
-    2. Already decided/expired -> 409.
-    3. Read single business timestamp; missing clock -> 503 (never wall time).
-    4. Expired PENDING -> commit EXPIRED + single audit row, then 409 (even if checksum omitted).
-    5. Missing shown_checksum on fresh PENDING -> 422.
-    6. Mismatched shown_checksum -> 409.
-    7. Authorize principal against category scope -> 403.
-    8. For APPROVED: revalidate conflicts, exact constraints, freshness, policy, overlaps -> 409;
+    """APPROVED or REJECTED in ONE transaction with strict authorization-first precedence:
+    1. Locate rec & SKU -> lock SKU advisory lock -> lock rec row FOR UPDATE.
+    2. Authorize reviewer category BEFORE any status mutation, expiry write, or checksum probe (403).
+    3. Already decided/expired -> 409.
+    4. Read single business timestamp; missing clock -> 503 (never wall time).
+    5. Expired PENDING -> commit EXPIRED + single audit row, then 409 (even if checksum omitted).
+    6. Missing shown_checksum on fresh PENDING -> 422.
+    7. Mismatched shown_checksum -> 409.
+    8. For APPROVED: revalidate invalidation, conflicts, completeness, exact constraints, live
+       product/price/cost/competitor/sales evidence, policy snapshot, market date, overlaps -> 409;
        require risk acknowledgement for assumption-dependent items -> 422.
     9. Write decision, status update, and hash-chained audit row atomically.
     """
     expired_msg: str | None = None
     audit_hash = ""
     with engine.begin() as conn:
-        # Look up SKU first to lock in consistent order (matches store.save)
-        sku = conn.execute(
-            text("SELECT scope->>'sku' FROM recs.recommendation WHERE id = :id"),
+        meta_row = conn.execute(
+            text("SELECT scope->>'sku' AS sku, scope->>'category' AS category FROM recs.recommendation WHERE id = :id"),
             {"id": rec_id},
-        ).scalar()
-        if sku is None:
-            exists = conn.execute(
-                text("SELECT 1 FROM recs.recommendation WHERE id = :id"), {"id": rec_id}
-            ).scalar()
-            if exists is None:
-                raise NotFound(str(rec_id))
-        else:
-            _lock_sku(conn, str(sku))
+        ).mappings().first()
+        if meta_row is None:
+            raise NotFound(str(rec_id))
+        if meta_row["sku"]:
+            _lock_sku(conn, str(meta_row["sku"]))
 
-        # Single business clock read inside the locked transaction
         now = clock.business_now(conn)
         detail = _detail(conn, rec_id, lock=True, now=now, evaluate=False)
+
+        # P2: Authorize reviewer category FIRST before ANY state change or expiry audit write
+        if authorize_category is not None:
+            authorize_category((detail.get("scope") or {}).get("category"))
+
         if detail["status"] != "PENDING":
-            raise Conflict(f"recommendation is already {detail['status']}")
+            raise Conflict(f"recommendation is already {detail['status']}", reason_codes=["ALREADY_DECIDED"])
         if now is None:
             raise ClockUnavailable("business clock unavailable; no price data exists for decisions")
 
@@ -420,18 +618,23 @@ def decide(
                                   "trigger": f"decision_attempt:{outcome}"})
             expired_msg = f"recommendation expired at {expires_at.isoformat()}"
         else:
-            if authorize_category is not None:
-                authorize_category((detail.get("scope") or {}).get("category"))
             if not shown_checksum:
                 raise ChecksumRequired(
                     "shown_checksum is required to approve or reject a current pending recommendation"
                 )
             if shown_checksum != detail["shown_checksum"]:
-                raise Conflict("recommendation changed since you viewed it; reload and review again")
+                raise Conflict(
+                    "recommendation changed since you viewed it; reload and review again",
+                    reason_codes=["CHECKSUM_MISMATCH"],
+                )
             if outcome == "APPROVED":
                 meta = evaluate_approvability(conn, detail, now, include_overlap=True)
                 if not meta["approvable"]:
-                    raise Conflict(f"approval blocked: {meta['blocked_reason']}")
+                    codes_str = ",".join(meta["reason_codes"])
+                    raise Conflict(
+                        f"approval blocked [{codes_str}]: {meta['blocked_reason']}",
+                        reason_codes=meta["reason_codes"],
+                    )
                 if meta["requires_risk_ack"] and not acknowledge_unvalidated_assumptions:
                     raise RiskAckRequired(
                         "explicit acknowledgement is required before approving a recommendation "
@@ -455,13 +658,14 @@ def decide(
                     "new_price": detail["proposal"]["new_price"],
                     "business_now": now.isoformat(),
                     "policy_sha256": detail.get("policy_sha256"),
-                    "data_fingerprint": detail.get("data_fingerprint"),
+                    "cycle_data_fingerprint": detail.get("cycle_data_fingerprint"),
+                    "recommendation_evidence_fingerprint": detail.get("recommendation_evidence_fingerprint"),
                     "acknowledge_unvalidated_assumptions": acknowledge_unvalidated_assumptions,
                     "execution_status": "DISABLED_NO_STORE_PRICE_CHANGED",
                 },
             )
     if expired_msg is not None:
-        raise Conflict(expired_msg)
+        raise Conflict(expired_msg, reason_codes=["RECOMMENDATION_EXPIRED"])
     return {
         "id": str(rec_id),
         "status": outcome,

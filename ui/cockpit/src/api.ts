@@ -150,8 +150,13 @@ export interface RecDetail extends Omit<RecSummary, "recommended_option" | "curr
   shown_checksum: string;
   approvable?: boolean;
   blocked_reason?: string | null;
+  reason_codes?: string[];
   revision_conflict?: RevisionConflict | null;
   stale_reasons?: string[];
+  invalidated_at?: string | null;
+  invalidation_reason?: string | null;
+  cycle_data_fingerprint?: string | null;
+  recommendation_evidence_fingerprint?: string | null;
   legacy_unchecked?: boolean;
   requires_risk_ack?: boolean;
   execution_status?: string;

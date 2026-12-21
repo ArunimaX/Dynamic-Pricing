@@ -60,6 +60,7 @@ function Event({ a, rec, now, delay }: { a: AuditItem; rec?: RecSummary; now: nu
         {a.action === "RECOMMENDATION_EXPIRED" && <>{link} expired ({String(a.payload.trigger ?? "business clock")})</>}
         {a.action === "RECOMMENDATION_BLOCKED_INFEASIBLE" && <>{link} blocked from approval (no permitted options)</>}
         {a.action === "REVISION_CONFLICT_DETECTED" && <>Revision conflict recorded on {link}: {String(a.payload.reason ?? "")}</>}
+        {a.action === "RECOMMENDATION_INVALIDATED_STALE_EVIDENCE" && <>{link} invalidated due to stale evidence ({String(a.payload.reason_code ?? "")})</>}
         {a.action === "OBSERVATIONS_QUARANTINED" && <>{who} quarantined {String(a.payload.total ?? 0)} invalid input series</>}
       </div>
       {typeof a.payload.reason === "string" && <div className="quote">“{a.payload.reason}”</div>}

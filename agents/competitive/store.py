@@ -1,12 +1,14 @@
 """emit: persist recommendations atomically (one transaction for everything).
 
-Phase 1E guarantees:
+Phase 1E-A1 guarantees:
 - Per-SKU advisory locks serialize overlapping national price proposals across competitors.
-- Exact same-day replay skips silently with zero duplicate writes.
-- Changed same-day evidence under the existing ON CONFLICT key records a durable
-  recs.revision_conflict and RECOMMENDATION/REVISION_CONFLICT audit row WITHOUT
-  mutating existing approved or historical recommendations in place.
-- Infeasible fallback HOLD items are recorded as auditable exclusions, never PENDING.
+- Exact same-day replay compares SKU-scoped `recommendation_evidence_fingerprint` (NOT
+  `cycle_data_fingerprint`), so changing one SKU never conflicts unrelated SKUs.
+- Changed same-day evidence records a durable `recs.revision_conflict` and invalidates
+  stale `PENDING` rows without mutating approved/rejected historical rows.
+- Rerunning when prior `PENDING` recs no longer qualify (or competitor winner changed,
+  or input quarantined, or newer market date arrived) records durable invalidation and
+  an audit entry even when no replacement candidate is emitted.
 """
 import hashlib
 import json
@@ -23,12 +25,13 @@ INSERT_REC = text("""
 INSERT INTO recs.recommendation
   (id, cycle_id, agent, action_type, scope_key, scope, proposal, evidence, constraints_checked,
    confidence, narrative, narrative_source, model_versions, data_snapshot_id, as_of_date,
-   schema_version, expires_at, policy_sha256, data_fingerprint, content_checksum)
+   schema_version, expires_at, policy_sha256, data_fingerprint, cycle_data_fingerprint,
+   recommendation_evidence_fingerprint, content_checksum)
 VALUES
   (:id, :cycle_id, :agent, :action_type, :scope_key, CAST(:scope AS jsonb), CAST(:proposal AS jsonb),
    CAST(:evidence AS jsonb), CAST(:constraints AS jsonb), :confidence, :narrative, :narrative_source,
    CAST(:model_versions AS jsonb), :data_snapshot_id, :as_of_date, :schema_version, :expires_at,
-   :policy_sha256, :data_fingerprint, :content_checksum)
+   :policy_sha256, :data_fingerprint, :cycle_data_fingerprint, :rec_ev_fp, :content_checksum)
 ON CONFLICT (agent, action_type, scope_key, as_of_date) DO NOTHING
 RETURNING id""")
 
@@ -61,16 +64,21 @@ def _semantic_checksum(
     impacts: list[dict[str, Any]],
     as_of_date: str,
     policy_sha256: str | None,
-    data_fingerprint: str | None,
+    rec_ev_fp: str | None,
 ) -> str:
+    # Exclude cycle-wide provenance and narrative wording from SKU semantic replay identity.
+    scoped_proposal = {
+        k: v for k, v in proposal.items()
+        if k not in {"cycle_data_fingerprint", "template_narrative"}
+    }
     sorted_impacts = sorted(
         impacts, key=lambda i: (str(i.get("option_name", "")), str(i.get("metric", "")))
     )
     payload = {
         "as_of_date": as_of_date,
         "policy_sha256": policy_sha256,
-        "data_fingerprint": data_fingerprint,
-        "proposal": proposal,
+        "recommendation_evidence_fingerprint": rec_ev_fp,
+        "proposal": scoped_proposal,
         "constraints_checked": sorted(constraints_checked, key=lambda c: str(c.get("rule_id", ""))),
         "impacts": [
             {
@@ -105,31 +113,52 @@ def save(
     quarantine_counts: dict[str, int] | None = None,
     cycle_id: UUID | None = None,
     as_of: date | None = None,
+    reconcile_stale: bool = False,
 ) -> dict[str, Any]:
     emitted: list[str] = []
     skipped = 0
     conflicts: list[dict[str, Any]] = []
+    invalidated: list[dict[str, Any]] = []
     blocked_logged = 0
 
     ordered_recs = sorted(recs, key=lambda r: (str(r.scope.get("sku", "")), r.scope_key))
-    lock_skus = sorted({str(r.scope.get("sku", "")) for r in ordered_recs if r.scope.get("sku")})
+    active_scope_keys_by_sku: dict[str, set[str]] = {}
+    for r in ordered_recs:
+        active_scope_keys_by_sku.setdefault(str(r.scope.get("sku", "")), set()).add(r.scope_key)
+    blocked_scope_keys = {str(b["scope_key"]) for b in (blocked or [])}
+    quarantined_skus = {str(q["sku"]) for q in (quarantined or []) if q.get("sku")}
+
+    agent_name = actor.split(":", 1)[1] if ":" in actor else actor
 
     with engine.begin() as conn:
-        for sku in lock_skus:
+        # Gather existing PENDING SKUs when reconciling stale evidence so locks stay sorted
+        pending_rows = []
+        lock_skus = {str(r.scope.get("sku", "")) for r in ordered_recs if r.scope.get("sku")}
+        if reconcile_stale and as_of is not None:
+            cand_skus = conn.execute(text("""
+                SELECT DISTINCT scope->>'sku' FROM recs.recommendation
+                WHERE agent = :agent AND status = 'PENDING' AND as_of_date <= :as_of"""),
+                {"agent": agent_name, "as_of": as_of}).scalars().all()
+            lock_skus.update(str(s) for s in cand_skus if s)
+
+        for sku in sorted(lock_skus):
             lock_sku(conn, sku)
+
         for log in llm_logs:
             conn.execute(INSERT_LLM_LOG, {"id": uuid4(), **log})
+
         for r in ordered_recs:
             d = r.model_dump(mode="json")
             policy_sha = r.proposal.get("policy_sha256")
-            data_fp = r.proposal.get("data_fingerprint") or None
+            cycle_fp = r.proposal.get("cycle_data_fingerprint")
+            rec_ev_fp = r.proposal.get("recommendation_evidence_fingerprint") or r.proposal.get("data_fingerprint")
             c_checksum = _semantic_checksum(
                 proposal=d["proposal"],
                 constraints_checked=d["constraints_checked"],
                 impacts=d["expected_impact"],
                 as_of_date=r.as_of_date.isoformat(),
                 policy_sha256=policy_sha,
-                data_fingerprint=data_fp,
+                rec_ev_fp=rec_ev_fp,
             )
             rid = conn.execute(INSERT_REC, {
                 "id": r.id, "cycle_id": r.cycle_id, "agent": r.agent, "action_type": r.action_type.value,
@@ -138,12 +167,13 @@ def save(
                 "confidence": r.confidence, "narrative": r.narrative, "narrative_source": r.narrative_source.value,
                 "model_versions": json.dumps(d["model_versions"]), "data_snapshot_id": r.data_snapshot_id,
                 "as_of_date": r.as_of_date, "schema_version": r.schema_version, "expires_at": r.expires_at,
-                "policy_sha256": policy_sha, "data_fingerprint": data_fp, "content_checksum": c_checksum,
+                "policy_sha256": policy_sha, "data_fingerprint": rec_ev_fp,
+                "cycle_data_fingerprint": cycle_fp, "rec_ev_fp": rec_ev_fp, "content_checksum": c_checksum,
             }).scalar()
             if rid is None:
                 existing = conn.execute(text("""
                     SELECT id, status, data_snapshot_id, policy_sha256, data_fingerprint,
-                           content_checksum, proposal, constraints_checked
+                           recommendation_evidence_fingerprint, content_checksum, proposal, constraints_checked
                     FROM recs.recommendation
                     WHERE agent = :agent AND action_type = :action_type
                       AND scope_key = :scope_key AND as_of_date = :as_of_date
@@ -153,6 +183,7 @@ def save(
                     "scope_key": r.scope_key,
                     "as_of_date": r.as_of_date,
                 }).mappings().one()
+                ex_ev_fp = existing["recommendation_evidence_fingerprint"] or existing["data_fingerprint"]
                 existing_fp = existing["content_checksum"]
                 if existing_fp is None:
                     ex_impacts = [dict(i) for i in conn.execute(text("""
@@ -164,17 +195,17 @@ def save(
                         impacts=ex_impacts,
                         as_of_date=r.as_of_date.isoformat(),
                         policy_sha256=existing["policy_sha256"],
-                        data_fingerprint=existing["data_fingerprint"],
+                        rec_ev_fp=ex_ev_fp,
                     )
-                if existing_fp == c_checksum:
+                if ex_ev_fp == rec_ev_fp and existing["policy_sha256"] == policy_sha and existing_fp == c_checksum:
                     skipped += 1
                     continue
 
-                reason = "changed same-day evidence or policy under existing recommendation key"
-                if existing["data_fingerprint"] != data_fp:
-                    reason = "data_fingerprint changed for same-day recommendation"
-                elif existing["policy_sha256"] != policy_sha:
-                    reason = "policy_sha256 changed for same-day recommendation"
+                reason = "changed same-day scoped evidence or policy under existing recommendation key"
+                if existing["policy_sha256"] != policy_sha:
+                    reason = "STALE_POLICY: policy_sha256 changed for same-day recommendation"
+                elif ex_ev_fp != rec_ev_fp:
+                    reason = "STALE_EVIDENCE: recommendation_evidence_fingerprint changed for same-day recommendation"
 
                 cid = conn.execute(INSERT_CONFLICT, {
                     "id": uuid4(),
@@ -191,12 +222,20 @@ def save(
                     "reason": reason,
                     "payload": json.dumps({
                         "data_snapshot_id": r.data_snapshot_id,
-                        "data_fingerprint": data_fp,
+                        "cycle_data_fingerprint": cycle_fp,
+                        "recommendation_evidence_fingerprint": rec_ev_fp,
                         "policy_sha256": policy_sha,
                         "recommended_option": r.proposal["recommended_option"],
                         "new_price": r.proposal["new_price"],
                     }),
                 }).scalar()
+                # Mark PENDING recommendation as invalidated (never touch APPROVED/REJECTED history!)
+                if existing["status"] == "PENDING":
+                    conn.execute(text("""
+                        UPDATE recs.recommendation
+                        SET invalidated_at = COALESCE(invalidated_at, now()),
+                            invalidation_reason = :reason
+                        WHERE id = :id"""), {"id": existing["id"], "reason": reason})
                 conflict_info = {
                     "existing_recommendation_id": str(existing["id"]),
                     "existing_status": existing["status"],
@@ -219,8 +258,54 @@ def save(
                          payload={"scope_key": r.scope_key, "action_type": r.action_type.value,
                                   "recommended_option": r.proposal["recommended_option"],
                                   "model_versions": r.model_versions, "data_snapshot_id": r.data_snapshot_id,
-                                  "policy_sha256": policy_sha, "data_fingerprint": data_fp})
+                                  "policy_sha256": policy_sha,
+                                  "cycle_data_fingerprint": cycle_fp,
+                                  "recommendation_evidence_fingerprint": rec_ev_fp})
             emitted.append(str(r.id))
+
+        # Reconcile stale PENDING recommendations whose evidence no longer qualifies, winner changed,
+        # input was quarantined, or a newer market date superseded them.
+        if reconcile_stale and as_of is not None:
+            pending_rows = conn.execute(text("""
+                SELECT id, scope_key, scope->>'sku' AS sku, as_of_date, invalidated_at, invalidation_reason
+                FROM recs.recommendation
+                WHERE agent = :agent AND status = 'PENDING' AND as_of_date <= :as_of
+                ORDER BY scope_key, id
+                FOR UPDATE"""), {"agent": agent_name, "as_of": as_of}).mappings().all()
+            for row in pending_rows:
+                sku = str(row["sku"] or "")
+                sk = str(row["scope_key"])
+                reason_code: str | None = None
+                if row["as_of_date"] < as_of:
+                    reason_code = "SUPERSEDED_BY_NEWER_DATE"
+                elif sk not in active_scope_keys_by_sku.get(sku, set()):
+                    if sk in blocked_scope_keys:
+                        reason_code = "BLOCKED_INFEASIBLE"
+                    elif active_scope_keys_by_sku.get(sku):
+                        reason_code = "COMPETITOR_WINNER_CHANGED"
+                    elif sku in quarantined_skus:
+                        reason_code = "EVIDENCE_QUARANTINED"
+                    else:
+                        reason_code = "EVIDENCE_NO_LONGER_QUALIFIES"
+                if reason_code is None:
+                    continue
+                already_same = (row["invalidated_at"] is not None and row["invalidation_reason"] == reason_code)
+                if not already_same:
+                    conn.execute(text("""
+                        UPDATE recs.recommendation
+                        SET invalidated_at = COALESCE(invalidated_at, now()),
+                            invalidation_reason = :reason
+                        WHERE id = :id"""), {"id": row["id"], "reason": reason_code})
+                    audit.append(
+                        conn, actor=actor, action="RECOMMENDATION_INVALIDATED_STALE_EVIDENCE",
+                        subject=f"recommendation:{row['id']}",
+                        payload={"scope_key": sk, "sku": sku, "as_of_date": row["as_of_date"].isoformat(),
+                                 "reconciled_as_of": as_of.isoformat(), "reason_code": reason_code,
+                                 "cycle_id": str(cycle_id) if cycle_id else None},
+                    )
+                    invalidated.append({
+                        "id": str(row["id"]), "scope_key": sk, "sku": sku, "reason_code": reason_code,
+                    })
 
         for b in blocked or []:
             audit.append(conn, actor=actor, action="RECOMMENDATION_BLOCKED_INFEASIBLE",
@@ -233,7 +318,7 @@ def save(
                              "reason": b["reason"],
                              "policy_version": b["policy_version"],
                              "policy_sha256": b["policy_sha256"],
-                             "data_fingerprint": b["data_fingerprint"],
+                             "recommendation_evidence_fingerprint": b.get("recommendation_evidence_fingerprint"),
                          })
             blocked_logged += 1
 
@@ -251,5 +336,6 @@ def save(
         "emitted": emitted,
         "skipped_duplicates": skipped,
         "revision_conflicts": conflicts,
+        "invalidated": invalidated,
         "blocked_logged": blocked_logged,
     }

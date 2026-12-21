@@ -96,3 +96,24 @@
 | `hold_weekly_erosion_pct` | 0.0% | `ASSUMPTION` | Jayati |
 | `OIL-006` gap below threshold | 4.85% < 6.0% | Pending business decision | Jayati |
 | `gap_threshold_pct` / `margin_floor_pct` / `max_price_step_pct` | 6.0% / 15.0% / 12.0% | Placeholder policy rules | Jayati |
+
+---
+
+## Phase 1E-A1 Independent PR #2 Review Corrections
+
+All 6 independent review findings on commit `3ecb35c` were **confirmed by failing tests first** and resolved via forward migration `004_scoped_evidence_and_stale_lifecycle.sql` (migrations `001`–`003` untouched):
+
+1. **P0 — Competitor & Sales Evidence Freshness:** `evaluate_approvability()` now executes bounded live single-SKU evidence reads (`data.gather_sku_evidence()`) inside the approval transaction, recomputes `recommendation_evidence_fingerprint`, checks live winning competitor and threshold qualification, and rejects stale/missing/changed evidence with machine-readable `reason_codes` (`STALE_COMPETITOR_OR_SALES_EVIDENCE`, `MISSING_LIVE_COMPETITOR_EVIDENCE`, `INCOMPLETE_LIVE_SALES_COVERAGE`, `EVIDENCE_NO_LONGER_QUALIFIES`, `COMPETITOR_WINNER_CHANGED`, `STALE_MARKET_DATE`). Agent reruns now durably invalidate prior `PENDING` rows (`invalidated_at`, `invalidation_reason`, and `RECOMMENDATION_INVALIDATED_STALE_EVIDENCE` audit entry) even when zero replacement candidates are emitted.
+2. **P1 — Recommendation-Scoped Fingerprints:** Separated `cycle_data_fingerprint` (full planning cycle provenance) from `recommendation_evidence_fingerprint` (canonical, order-independent SHA-256 of one SKU's product, own prices, competitor series, sales rows/coverage, windows, policy snapshot, engine version, seed, and assumptions). Changing `OIL-001` no longer conflicts unrelated `SNK-004`.
+3. **P1 — Incomplete Legacy Price-Changing Proposals:** Material price changes (`recommended_option != 'HOLD'` or `current_price != new_price` or `PRICE_CHANGE`) are unconditionally blocked when missing options, prices, cost, evidence, `policy_sha256`, or complete constraint checks. Duplicate and contradictory checks return `DUPLICATE_CONSTRAINT_CHECKS` / `CONTRADICTORY_CONSTRAINT_CHECKS`.
+4. **P1 — Required Live Inputs (No Silent Fallback):** Missing live `core.product`, `facts.our_price`, unit cost, competitor price, or complete sales coverage blocks approval with explicit `409` reason codes instead of falling back to historical proposal values.
+5. **P2 — LLM Sentence-Level Semantic Verification:** Replaced intro-verb-only checks with independent sentence-level polarity classification (catches `"Cut the price now."` against `HOLD`, `MATCH`/`BEAT` reversals without intro verbs, multi-sentence contradictions, ambiguous alternatives, reversed `P10`/`P90` ranges, unit-price-as-profit attribution, and unsupported certainty). Fails closed to deterministic template.
+6. **P2 — Authorization Ordering:** `decide()` now calls `authorize_category()` **before** status, clock, expiry, or checksum checks so out-of-scope reviewers cannot expire or mutate another category's recommendations or emit expiry audit entries.
+
+### Phase 1E-A1 Final Verification Totals
+- **Pytest:** `179 passed, 0 failed`
+- **Engine coverage:** `engines/competitive.py` — `292` stmts, `0` miss, `86` branches, `0` partial (**100%**)
+- **Expanded backend coverage (`--cov=engines --cov=agents --cov=api --cov=infra --cov=contracts --cov=policy --cov-branch`):** **`1,535` stmts, `82` miss, `508` branches, `38` partial — `93%` total** (`contracts/models.py`, `infra/clock.py`, `infra/db.py`, `infra/settings.py` `100%`; `data.py` `99%`; `graph.py` `95%`; `auth.py` `95%`; `repo.py` `94%`; `audit.py` `94%`; `llm.py` `93%`; `store.py` `92%`; `narrator.py` `92%`; `main.py` `91%`; `policy` `89%`).
+- **Sensitivity (`2026-11-29`):** `10` total — **`8 HOLD / 2 MATCH / 0 BEAT`** (unchanged; zero-halo `10 HOLD`).
+- **Browser E2E (`http://127.0.0.1:5173`, `0` console errors):** `OIL-001` showed `Blocked` badge and `Approval blocked.` banner (`EVIDENCE_NO_LONGER_QUALIFIES`) with `Approve` disabled and `Reject` enabled; unrelated `SNK-004` stayed unblocked; `#/history` showed `Record intact · 11 entries checked` and `Sunflower Oil 1L invalidated due to stale evidence (EVIDENCE_NO_LONGER_QUALIFIES)`.
+- **Migration `004` rollback note:** rolling back `004` drops indexes `ix_rec_evidence_fp`, `ix_rec_agent_status_asof` and nullable columns `cycle_data_fingerprint`, `recommendation_evidence_fingerprint`, `invalidated_at`, `invalidation_reason` (export CSVs before rolling back). All v1/Phase 1E rows and append-only `audit.log` remain intact.

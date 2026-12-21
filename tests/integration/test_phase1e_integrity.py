@@ -489,13 +489,16 @@ def test_overlapping_same_sku_national_price_blocked_across_competitors(seeded_d
         cost = conn.execute(text("SELECT cost FROM core.product WHERE sku='OIL-001'")).scalar_one()
     # Slight safe cut that passes both 15% margin floor and 12% step cap
     proposed = (price - Decimal("0.10")).quantize(Decimal("0.01"))
+    pol_sha = load_policy_snapshot("competitive").sha256
     rid_disc = _insert_custom_rec(
         seeded_db, sku="OIL-001", competitor_id="DISC", recommended_option="MATCH",
         current_price=str(price), new_price=str(proposed), unit_cost=str(cost),
+        policy_sha256=pol_sha,
     )
     rid_main = _insert_custom_rec(
         seeded_db, sku="OIL-001", competitor_id="MAIN", recommended_option="MATCH",
         current_price=str(price), new_price=str(proposed), unit_cost=str(cost),
+        policy_sha256=pol_sha,
     )
     c1 = client.get(f"/api/recommendations/{rid_disc}").json()["shown_checksum"]
     c2 = client.get(f"/api/recommendations/{rid_main}").json()["shown_checksum"]
@@ -631,7 +634,10 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
                      subject=f"recommendation:{legacy_id}", payload={"reason": "Legacy approval"})
 
     applied = migrate(seeded_db, reset=False)
-    assert applied == ["003_integrity_and_revisions.sql"]
+    assert applied == [
+        "003_integrity_and_revisions.sql",
+        "004_scoped_evidence_and_stale_lifecycle.sql",
+    ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid
     fresh_eng = create_engine(seeded_db, future=True)

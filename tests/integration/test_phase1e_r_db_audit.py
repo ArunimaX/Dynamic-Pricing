@@ -80,8 +80,11 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         audit.append(conn, actor="v1.manager", action="RECOMMENDATION_APPROVED",
                      subject=f"recommendation:{ids['APPROVED']}", payload={"reason": "Historical v1 approval"})
 
-    # Apply 003
-    assert migrate(seeded_db, reset=False) == ["003_integrity_and_revisions.sql"]
+    # Apply 003 + 004
+    assert migrate(seeded_db, reset=False) == [
+        "003_integrity_and_revisions.sql",
+        "004_scoped_evidence_and_stale_lifecycle.sql",
+    ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []
 
@@ -98,8 +101,17 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         assert "ix_revision_conflict_existing_rec" in idx
         assert audit.verify_chain(conn)["valid"] is True
 
-    # D) Test documented rollback SQL on disposable DB
+    # D) Test documented rollback SQL on disposable DB (004 then 003)
     with eng.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS recs.ix_rec_evidence_fp"))
+        conn.execute(text("DROP INDEX IF EXISTS recs.ix_rec_agent_status_asof"))
+        conn.execute(text("""
+            ALTER TABLE recs.recommendation
+                DROP COLUMN IF EXISTS invalidation_reason,
+                DROP COLUMN IF EXISTS invalidated_at,
+                DROP COLUMN IF EXISTS recommendation_evidence_fingerprint,
+                DROP COLUMN IF EXISTS cycle_data_fingerprint"""))
+        conn.execute(text("DELETE FROM public.schema_migrations WHERE filename = '004_scoped_evidence_and_stale_lifecycle.sql'"))
         conn.execute(text("DROP TABLE IF EXISTS recs.revision_conflict"))
         conn.execute(text("""
             ALTER TABLE recs.recommendation
@@ -114,11 +126,15 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
             "WHERE table_schema='recs' AND table_name='recommendation'"
         )).scalars())
         assert "policy_sha256" not in cols
+        assert "recommendation_evidence_fingerprint" not in cols
         assert conn.execute(text("SELECT count(*) FROM decisions.approval")).scalar() == 1
         assert audit.verify_chain(conn)["valid"] is True
 
-    # Re-apply 003 and re-seed cleanly for subsequent tests
-    assert migrate(seeded_db, reset=False) == ["003_integrity_and_revisions.sql"]
+    # Re-apply 003 + 004 and re-seed cleanly for subsequent tests
+    assert migrate(seeded_db, reset=False) == [
+        "003_integrity_and_revisions.sql",
+        "004_scoped_evidence_and_stale_lifecycle.sql",
+    ]
     from mockworld.load import load
     load(seeded_db)
 
@@ -249,8 +265,17 @@ def test_rollback_export_and_restore_preserves_phase1e_data(seeded_db):
     assert counts_before.get("EXPIRED") == 1
     assert audit_before["valid"] is True
 
-    # 2. Execute rollback SQL (drops ONLY Phase 1E additions; v1 rows & audit stay intact)
+    # 2. Execute rollback SQL (drops 004 then 003; v1 rows & audit stay intact)
     with eng.begin() as conn:
+        conn.execute(text("DROP INDEX IF EXISTS recs.ix_rec_evidence_fp"))
+        conn.execute(text("DROP INDEX IF EXISTS recs.ix_rec_agent_status_asof"))
+        conn.execute(text("""
+            ALTER TABLE recs.recommendation
+                DROP COLUMN IF EXISTS invalidation_reason,
+                DROP COLUMN IF EXISTS invalidated_at,
+                DROP COLUMN IF EXISTS recommendation_evidence_fingerprint,
+                DROP COLUMN IF EXISTS cycle_data_fingerprint"""))
+        conn.execute(text("DELETE FROM public.schema_migrations WHERE filename = '004_scoped_evidence_and_stale_lifecycle.sql'"))
         conn.execute(text("DROP TABLE IF EXISTS recs.revision_conflict"))
         conn.execute(text("""
             ALTER TABLE recs.recommendation
@@ -266,7 +291,10 @@ def test_rollback_export_and_restore_preserves_phase1e_data(seeded_db):
         assert counts_after_rb == counts_before
 
     # 3. Re-upgrade and restore exported Phase 1E data cleanly
-    assert migrate(seeded_db, reset=False) == ["003_integrity_and_revisions.sql"]
+    assert migrate(seeded_db, reset=False) == [
+        "003_integrity_and_revisions.sql",
+        "004_scoped_evidence_and_stale_lifecycle.sql",
+    ]
     with eng.begin() as conn:
         for row in rec_fps:
             conn.execute(text("""
