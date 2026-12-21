@@ -23,6 +23,7 @@ from contracts import (
     ActionType, ConstraintCheck, Evidence, ImpactKind, ImpactValue, NarrativeSource, Recommendation,
 )
 from engines import competitive as eng
+from infra import clock
 from infra.db import get_engine
 from infra.settings import get_settings
 from policy import load_policy
@@ -43,6 +44,7 @@ class AgentState(TypedDict, total=False):
     errors: list[str]
     emitted: list[str]
     skipped_duplicates: int
+    expired_count: int
     llm_status: str
 
 
@@ -53,11 +55,14 @@ def _engine(state: AgentState) -> Engine:
 # ---------------------------------------------------------------- nodes
 def gather_node(state: AgentState) -> dict[str, Any]:
     p = load_policy("competitive")
-    with _engine(state).connect() as conn:
+    with _engine(state).begin() as conn:
+        now = clock.business_now(conn)
+        expired = clock.expire_stale(conn, now, actor=f"agent:{AGENT}") if now is not None else []
         g = data.gather(conn, state["as_of"], p["lookback_days"], p["sales_window_days"])
     if not g["products"]:
-        return {"gathered": g, "errors": [f"no price data for {state['as_of']}"]}
-    return {"gathered": g}
+        return {"gathered": g, "expired_count": len(expired),
+                "errors": [f"no price data for {state['as_of']}"]}
+    return {"gathered": g, "expired_count": len(expired)}
 
 
 def compute_node(state: AgentState) -> dict[str, Any]:

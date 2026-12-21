@@ -94,7 +94,9 @@ function ItemCard({ r, selected, delay }: { r: RecSummary; selected: boolean; de
        aria-current={selected ? "true" : undefined}>
       <div className="row">
         <span className="name">{r.scope.name}</span>
-        {r.status !== "PENDING" && <StatusTag status={r.status} />}
+        {(r.status !== "PENDING" || r.is_expired) && (
+          <StatusTag status={r.is_expired ? "EXPIRED" : r.status} />
+        )}
       </div>
       <div className="why">{Competitor(r.scope.competitor_id)} is <b>{pct(r.gap_pct)} cheaper</b> · {r.persistent_days} days</div>
       <div className="sugg">

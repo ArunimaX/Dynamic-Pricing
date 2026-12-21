@@ -16,6 +16,7 @@ export function RecPanel({ id, productsBySku, onDecided }: {
   if (error || !r) return <ErrorBox message={error ?? "Not found"} onRetry={() => reload()} />;
 
   const unit = productsBySku[r.scope.sku]?.unit;
+  const expired = r.status === "EXPIRED" || !!r.is_expired;
   return (
     <div className="panel">
       <div className="panel-head">
@@ -26,7 +27,7 @@ export function RecPanel({ id, productsBySku, onDecided }: {
             {r.scope.is_kvi && <> · <span className="tag soft" title="Shoppers remember the price of this item, so they compare it more">Price-sensitive item</span></>}
           </div>
         </div>
-        <StatusTag status={r.status} />
+        <StatusTag status={expired ? "EXPIRED" : r.status} />
       </div>
 
       <Suggestion r={r} />
@@ -43,8 +44,9 @@ export function RecPanel({ id, productsBySku, onDecided }: {
       </section>
 
       <Details r={r} />
-      {r.status === "PENDING"
-        ? <DecisionBar r={r} onDone={() => { reload(true); onDecided(r.id); }} />
+      {r.status === "PENDING" || expired
+        ? <DecisionBar r={r} expired={expired} onDone={() => { reload(true); onDecided(r.id); }}
+                       onReload={() => reload(true)} />
         : <Decided r={r} />}
     </div>
   );
@@ -227,13 +229,16 @@ function Details({ r }: { r: RecDetail }) {
 const APPROVE_REASONS = ["Gap has lasted too long", "Protects our price image", "Profit still healthy"];
 const REJECT_REASONS = ["Their promotion will end soon", "Protect our profit", "Need more data first"];
 
-function DecisionBar({ r, onDone }: { r: RecDetail; onDone: () => void }) {
+function DecisionBar({ r, expired = false, onDone, onReload }: {
+  r: RecDetail; expired?: boolean; onDone: () => void; onReload: () => void;
+}) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const valid = reason.trim().length >= 3;
 
   async function submit(outcome: "approve" | "reject") {
+    if (expired) return;
     setBusy(outcome);
     setError(null);
     try {
@@ -243,30 +248,41 @@ function DecisionBar({ r, onDone }: { r: RecDetail; onDone: () => void }) {
     } catch (e) {
       setError(e instanceof ApiError && e.status === 409 ? `${e.message}` : (e as Error).message);
       setBusy(null);
+      if (e instanceof ApiError && e.status === 409) onReload();
     }
   }
 
   return (
     <section className="decide" aria-label="Your decision">
+      {expired && (
+        <div className="err" role="status" style={{ marginBottom: 10 }}>
+          Expired — this recommendation can no longer be approved or rejected.
+        </div>
+      )}
       <div className="decide-row">
         <label className="sr" htmlFor="reason">Reason (required)</label>
-        <textarea id="reason" rows={1} value={reason} onChange={(e) => setReason(e.target.value)}
+        <textarea id="reason" rows={1} value={reason} disabled={expired}
+                  onChange={(e) => setReason(e.target.value)}
                   placeholder="Why? (required, so the team can see your thinking later)" />
-        <button className="btn primary" disabled={!valid || !!busy} onClick={() => submit("approve")}>
+        <button className="btn primary" disabled={expired || !valid || !!busy} onClick={() => submit("approve")}>
           {busy === "approve" ? "Saving…" : "Approve"}
         </button>
-        <button className="btn ghost" disabled={!valid || !!busy} onClick={() => submit("reject")}>
+        <button className="btn ghost" disabled={expired || !valid || !!busy} onClick={() => submit("reject")}>
           {busy === "reject" ? "Saving…" : "Reject"}
         </button>
       </div>
       <div className="chips">
         {[...APPROVE_REASONS, ...REJECT_REASONS].map((t) => (
-          <button key={t} className="chip" type="button" onClick={() => setReason(t)}>{t}</button>
+          <button key={t} className="chip" type="button" disabled={expired} onClick={() => setReason(t)}>{t}</button>
         ))}
       </div>
       {error && <div className="err" role="alert">{error}</div>}
-      <div className="hint"><span>Approving records the decision; nothing changes in store automatically.</span>
-        {!valid && <span>Write or pick a reason to enable the buttons</span>}</div>
+      <div className="hint">
+        <span>{expired
+          ? "Expired suggestions are kept for the audit trail only."
+          : "Approving records the decision; nothing changes in store automatically."}</span>
+        {!expired && !valid && <span>Write or pick a reason to enable the buttons</span>}
+      </div>
     </section>
   );
 }

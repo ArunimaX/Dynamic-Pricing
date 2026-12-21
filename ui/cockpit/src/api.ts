@@ -26,6 +26,7 @@ export interface RecSummary {
   margin_p50: string | null;
   margin_p90: string | null;
   margin_kind: ImpactKind | null;
+  is_expired?: boolean;
 }
 
 export interface Impact {
@@ -73,6 +74,7 @@ export interface RecDetail extends Omit<RecSummary, "recommended_option" | "curr
   schema_version: string;
   impacts: Impact[];
   decision: { actor: string; outcome: "APPROVED" | "REJECTED"; reason: string; decided_at: string } | null;
+  business_now?: string | null;
   shown_checksum: string;
 }
 

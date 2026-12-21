@@ -4,13 +4,14 @@ The important function is `decide()`: the approval row, the status change and th
 audit row are written in ONE transaction. Either all three happen or none do.
 """
 import hashlib
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import Connection, Engine, text
 
-from infra import audit
+from infra import audit, clock
 
 REC_COLUMNS = """r.id, r.cycle_id, r.agent, r.action_type, r.scope_key, r.scope, r.proposal, r.evidence,
                  r.constraints_checked, r.confidence, r.narrative, r.narrative_source, r.model_versions,
@@ -41,7 +42,8 @@ def _jsonable(row: dict[str, Any]) -> dict[str, Any]:
 def checksum(detail: dict[str, Any]) -> str:
     """sha256 of what the reviewer sees: the recommendation content and its impacts.
     Status and decision are excluded (they change when the decision is made)."""
-    shown = {k: v for k, v in detail.items() if k not in {"status", "decision", "shown_checksum"}}
+    shown = {k: v for k, v in detail.items()
+             if k not in {"status", "decision", "shown_checksum", "is_expired", "business_now"}}
     return hashlib.sha256(audit.canonical(shown).encode("utf-8")).hexdigest()
 
 
@@ -84,8 +86,14 @@ def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, A
         {"WHERE r.status = :status" if status else ""}
         ORDER BY (r.status = 'PENDING') DESC, r.confidence DESC, r.created_at DESC"""
     with engine.connect() as conn:
+        now = clock.business_now(conn)
         rows = conn.execute(text(sql), {"status": status} if status else {}).mappings()
-        return [_jsonable(dict(r)) for r in rows]
+        out = []
+        for r in rows:
+            d = _jsonable(dict(r))
+            d["is_expired"] = clock.is_expired(r["status"], r["expires_at"], now)
+            out.append(d)
+        return out
 
 
 def _detail(conn: Connection, rec_id: UUID, *, lock: bool = False) -> dict[str, Any]:
@@ -93,6 +101,7 @@ def _detail(conn: Connection, rec_id: UUID, *, lock: bool = False) -> dict[str, 
                             + (" FOR UPDATE" if lock else "")), {"id": rec_id}).mappings().first()
     if row is None:
         raise NotFound(str(rec_id))
+    now = clock.business_now(conn)
     detail = _jsonable(dict(row))
     detail["impacts"] = [_jsonable(dict(i)) for i in conn.execute(text("""
         SELECT option_name, metric, kind, p10, p50, p90, unit, method, model_version, as_of
@@ -101,6 +110,8 @@ def _detail(conn: Connection, rec_id: UUID, *, lock: bool = False) -> dict[str, 
     dec = conn.execute(text("""SELECT actor, outcome, reason, decided_at FROM decisions.approval
                                WHERE recommendation_id = :id"""), {"id": rec_id}).mappings().first()
     detail["decision"] = _jsonable(dict(dec)) if dec else None
+    detail["is_expired"] = clock.is_expired(row["status"], row["expires_at"], now)
+    detail["business_now"] = now.isoformat() if now is not None else None
     detail["shown_checksum"] = checksum(detail)
     return detail
 
@@ -124,24 +135,45 @@ def audit_log(engine: Engine, limit: int, subject: str | None) -> dict[str, Any]
 # ------------------------------------------------------------------ write
 def decide(engine: Engine, rec_id: UUID, outcome: str, actor: str, reason: str,
            shown_checksum: str | None) -> dict[str, Any]:
-    """APPROVED or REJECTED. One transaction: lock rec -> check -> approval row -> status -> audit row."""
+    """APPROVED or REJECTED. One transaction: lock rec -> check expiry/checksum -> write -> audit row.
+
+    If a PENDING item is at or past expiry, EXPIRED status and RECOMMENDATION_EXPIRED audit row
+    are committed first, and Conflict (HTTP 409) is raised only after the transaction exits.
+    """
+    expired_msg: str | None = None
+    audit_hash = ""
     with engine.begin() as conn:
         detail = _detail(conn, rec_id, lock=True)        # FOR UPDATE: two clicks can't both win
         if detail["status"] != "PENDING":
             raise Conflict(f"recommendation is already {detail['status']}")
-        if shown_checksum and shown_checksum != detail["shown_checksum"]:
-            raise Conflict("recommendation changed since you viewed it; reload and review again")
-        conn.execute(text("""
-            INSERT INTO decisions.approval (id, recommendation_id, actor, outcome, reason, shown_checksum)
-            VALUES (:id, :rid, :actor, :outcome, :reason, :checksum)"""),
-            {"id": uuid4(), "rid": rec_id, "actor": actor, "outcome": outcome, "reason": reason,
-             "checksum": detail["shown_checksum"]})
-        conn.execute(text("UPDATE recs.recommendation SET status = :s WHERE id = :id"),
-                     {"s": outcome, "id": rec_id})
-        audit_hash = audit.append(conn, actor=actor, action=f"RECOMMENDATION_{outcome}",
-                                  subject=f"recommendation:{rec_id}",
-                                  payload={"reason": reason, "shown_checksum": detail["shown_checksum"],
-                                           "scope_key": detail["scope_key"],
-                                           "recommended_option": detail["proposal"]["recommended_option"],
-                                           "new_price": detail["proposal"]["new_price"]})
+        now = clock.business_now(conn)
+        expires_at = datetime.fromisoformat(detail["expires_at"]).astimezone(UTC)
+        if now is not None and expires_at <= now:
+            conn.execute(text("UPDATE recs.recommendation SET status = 'EXPIRED' WHERE id = :id"),
+                         {"id": rec_id})
+            audit.append(conn, actor=actor, action="RECOMMENDATION_EXPIRED",
+                         subject=f"recommendation:{rec_id}",
+                         payload={"scope_key": detail["scope_key"],
+                                  "expires_at": expires_at.isoformat(),
+                                  "business_now": now.isoformat(),
+                                  "trigger": f"decision_attempt:{outcome}"})
+            expired_msg = f"recommendation expired at {expires_at.isoformat()}"
+        else:
+            if shown_checksum and shown_checksum != detail["shown_checksum"]:
+                raise Conflict("recommendation changed since you viewed it; reload and review again")
+            conn.execute(text("""
+                INSERT INTO decisions.approval (id, recommendation_id, actor, outcome, reason, shown_checksum)
+                VALUES (:id, :rid, :actor, :outcome, :reason, :checksum)"""),
+                {"id": uuid4(), "rid": rec_id, "actor": actor, "outcome": outcome, "reason": reason,
+                 "checksum": detail["shown_checksum"]})
+            conn.execute(text("UPDATE recs.recommendation SET status = :s WHERE id = :id"),
+                         {"s": outcome, "id": rec_id})
+            audit_hash = audit.append(conn, actor=actor, action=f"RECOMMENDATION_{outcome}",
+                                      subject=f"recommendation:{rec_id}",
+                                      payload={"reason": reason, "shown_checksum": detail["shown_checksum"],
+                                               "scope_key": detail["scope_key"],
+                                               "recommended_option": detail["proposal"]["recommended_option"],
+                                               "new_price": detail["proposal"]["new_price"]})
+    if expired_msg is not None:
+        raise Conflict(expired_msg)
     return {"id": str(rec_id), "status": outcome, "audit_hash": audit_hash}

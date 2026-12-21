@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0
 
     ui_origin: str = "http://localhost:5173"
+    # Test-only simulated business clock override (ISO-8601 date or datetime, UTC).
+    # Keep unset in .env so default runs use end of the latest facts.our_price date.
+    business_clock_override: str | None = None
 
 
 @lru_cache
