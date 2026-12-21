@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api import repo
 from contracts import DecisionRequest
+from contracts.models import ApiErrorDetail
 from infra.auth import DEMO_HEADER, Principal, authorize_decision, resolve_principal
 from infra.db import get_engine
 from infra.settings import get_settings
@@ -91,13 +92,43 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
                 authorize_category=lambda cat: authorize_decision(principal, cat),
             )
         except repo.NotFound as exc:
-            raise HTTPException(404, "recommendation not found") from exc
+            raise HTTPException(
+                404,
+                ApiErrorDetail(message="recommendation not found", reason_codes=["NOT_FOUND"]).model_dump(),
+            ) from exc
         except repo.ClockUnavailable as exc:
-            raise HTTPException(503, str(exc)) from exc
-        except (repo.ChecksumRequired, repo.RiskAckRequired) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            raise HTTPException(
+                503,
+                ApiErrorDetail(
+                    message=str(exc), reason_codes=exc.reason_codes or ["MISSING_BUSINESS_CLOCK"],
+                    requires_regeneration=False,
+                ).model_dump(),
+            ) from exc
+        except repo.ChecksumRequired as exc:
+            raise HTTPException(
+                422,
+                ApiErrorDetail(
+                    message=str(exc), reason_codes=exc.reason_codes or ["CHECKSUM_REQUIRED"],
+                    requires_regeneration=False,
+                ).model_dump(),
+            ) from exc
+        except repo.RiskAckRequired as exc:
+            raise HTTPException(
+                422,
+                ApiErrorDetail(
+                    message=str(exc), reason_codes=exc.reason_codes or ["RISK_ACK_REQUIRED"],
+                    requires_regeneration=False,
+                ).model_dump(),
+            ) from exc
         except repo.Conflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise HTTPException(
+                409,
+                ApiErrorDetail(
+                    message=str(exc),
+                    reason_codes=exc.reason_codes or ["CONFLICT"],
+                    requires_regeneration=exc.requires_regeneration,
+                ).model_dump(),
+            ) from exc
 
     @app.post("/api/recommendations/{rec_id}/approve")
     def approve(

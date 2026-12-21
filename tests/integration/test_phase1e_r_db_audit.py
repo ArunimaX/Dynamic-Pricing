@@ -185,7 +185,10 @@ def test_auth_modes_and_no_checksum_probing_and_cost_freshness(seeded_db):
             },
         )
         assert stale_res.status_code == 409
-        assert "cost changed" in stale_res.json()["detail"].lower()
+        err_detail = stale_res.json()["detail"]
+        assert isinstance(err_detail, dict)
+        assert "cost changed" in err_detail["message"].lower()
+        assert "STALE_UNIT_COST" in err_detail["reason_codes"]
     finally:
         with get_engine(seeded_db).begin() as conn:
             conn.execute(text("UPDATE core.product SET cost = :c WHERE sku = :sku"),

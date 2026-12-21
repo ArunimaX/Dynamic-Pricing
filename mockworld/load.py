@@ -9,6 +9,8 @@ import time
 
 import pandas as pd
 
+from sqlalchemy import text
+
 from infra.db import get_engine
 from infra.settings import get_settings
 from mockworld.generate import generate
@@ -20,7 +22,12 @@ LOAD_ORDER = ["core.product", "core.store", "core.competitor", "facts.our_price"
 def load(url: str) -> dict[str, int]:
     world = generate()
     counts: dict[str, int] = {}
+    skus = sorted(str(s) for s in world["core.product"]["sku"].tolist())
     with get_engine(url).begin() as conn:
+        # Coordinate with api/repo.decide() and agents/competitive/store.save() via shared per-SKU locks
+        for sku in skus:
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                         {"k": f"national_price_sku:{sku}"})
         raw = conn.connection.driver_connection
         # facts first (they reference core), CASCADE clears dependents
         raw.execute("TRUNCATE " + ", ".join(reversed(LOAD_ORDER)) + " CASCADE")

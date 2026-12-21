@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, ApiError, type Impact, type Product, type RecDetail } from "../api";
+import { api, ApiError, REASON_GUIDANCE, type Impact, type Product, type RecDetail } from "../api";
 import { CountUp, ErrorBox, EstimateTag, Skeleton, StatusTag, toast, useMounted } from "../components";
 import {
   Competitor, ago, competitor, count, gapStrengthWords, horizonWords, money, optionLabel, packSize, pct, price,
@@ -65,7 +65,7 @@ export function RecPanel({ id, productsBySku, onDecided }: {
         <p className="summary">{r.proposal.template_narrative ?? r.narrative}</p>
         {r.proposal.template_narrative && r.narrative_source === "llm" && r.narrative && r.narrative !== r.proposal.template_narrative && (
           <p className="tiny muted" style={{ marginTop: 8 }}>
-            Optional AI phrasing (verified): {r.narrative}
+            Supplementary note (non-authoritative; deterministic template above governs): {r.narrative}
           </p>
         )}
       </section>
@@ -359,7 +359,12 @@ function DecisionBar({ r, expired = false, onDone, onReload }: {
       toast(`${outcome === "approve" ? "Approved" : "Rejected"} · ${res.message || "Decision recorded. No store price changed."}`);
       onDone();
     } catch (e) {
-      const msg = e instanceof ApiError ? e.message : (e as Error).message;
+      let msg = e instanceof ApiError ? e.message : (e as Error).message;
+      if (e instanceof ApiError) {
+        const guidance = e.reasonCodes.map((c) => REASON_GUIDANCE[c]).find(Boolean);
+        if (guidance) msg = `${guidance} (${e.message})`;
+        else if (e.requiresRegeneration) msg = `${msg} — regenerate before approving.`;
+      }
       setError(msg);
       setBusy(null);
       if (e instanceof ApiError && (e.status === 409 || e.status === 422)) {

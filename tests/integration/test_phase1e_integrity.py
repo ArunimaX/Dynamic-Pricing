@@ -75,9 +75,11 @@ def _insert_custom_rec(
     has_feasible_option: bool = True,
     depends_on_unvalidated_assumption: bool = False,
     policy_sha256: str | None = None,
+    rec_ev_fp: str | None = None,
     expires_at: datetime | None = None,
     as_of_date: date = AS_OF,
 ) -> str:
+    # Also check scope_key matches sku=...|competitor=... and seed valid evidence fingerprint if not passed
     rid = uuid4()
     exp = expires_at or datetime(2026, 12, 6, 23, 59, 0, tzinfo=UTC)
     opts = options if options is not None else [
@@ -108,17 +110,20 @@ def _insert_custom_rec(
     }
     if policy_sha256 is not None:
         proposal["policy_sha256"] = policy_sha256
+    if rec_ev_fp is not None:
+        proposal["recommendation_evidence_fingerprint"] = rec_ev_fp
     with get_engine(db_url).begin() as conn:
         conn.execute(text("""
             INSERT INTO recs.recommendation
               (id, cycle_id, agent, action_type, scope_key, scope, proposal, evidence,
                constraints_checked, confidence, narrative, narrative_source, model_versions,
-               data_snapshot_id, as_of_date, schema_version, status, expires_at, policy_sha256)
+               data_snapshot_id, as_of_date, schema_version, status, expires_at, policy_sha256,
+               recommendation_evidence_fingerprint)
             VALUES
               (:id, :cid, 'competitive', 'COMPETITIVE_RESPONSE', :sk,
                CAST(:scope AS jsonb), CAST(:proposal AS jsonb), '[{"kind":"signal","ref":"test"}]'::jsonb,
                CAST(:checks AS jsonb), 0.90, 'test', 'template', '["engines.competitive@1.1.0"]'::jsonb,
-               'mock@2026-11-29', :as_of, '1.0.0', 'PENDING', :exp, :psha)"""), {
+               'mock@2026-11-29', :as_of, '1.0.0', 'PENDING', :exp, :psha, :efp)"""), {
             "id": rid,
             "cid": uuid4(),
             "sk": f"sku={sku}|competitor={competitor_id}|t={rid.hex[:6]}",
@@ -129,6 +134,7 @@ def _insert_custom_rec(
             "as_of": as_of_date,
             "exp": exp,
             "psha": policy_sha256,
+            "efp": rec_ev_fp,
         })
     return str(rid)
 
@@ -489,16 +495,38 @@ def test_overlapping_same_sku_national_price_blocked_across_competitors(seeded_d
         cost = conn.execute(text("SELECT cost FROM core.product WHERE sku='OIL-001'")).scalar_one()
     # Slight safe cut that passes both 15% margin floor and 12% step cap
     proposed = (price - Decimal("0.10")).quantize(Decimal("0.01"))
-    pol_sha = load_policy_snapshot("competitive").sha256
+    snap = load_policy_snapshot("competitive")
+    pol_sha = snap.sha256
+    with get_engine(seeded_db).connect() as conn:
+        live_ev = data.gather_sku_evidence(conn, "OIL-001", AS_OF, snap.data["lookback_days"], snap.data["sales_window_days"])
+    # Temporarily compute matching live evidence fingerprint (with winning competitor DISC)
+    ev_fp = data.compute_recommendation_evidence_fingerprint(
+        product=live_ev["product"],
+        our_price_series=live_ev["our_price_series"],
+        competitor_series=live_ev["competitor_series"],
+        sales_rows=live_ev["sales_rows"],
+        sales_coverage=live_ev["sales_coverage"],
+        store_count=live_ev["store_count"],
+        window=live_ev["window"],
+        sales_window=live_ev["sales_window"],
+        policy_sha256=pol_sha,
+        engine_version="engines.competitive@1.1.0",
+        seed=snap.data["monte_carlo"]["seed"],
+        assumptions={
+            "kvi_halo_margin_per_extra_unit_gbp": str(snap.data["kvi_halo_margin_per_extra_unit_gbp"]),
+            "kvi_elasticity_multiplier": str(snap.data["kvi_elasticity_multiplier"]),
+            "hold_weekly_erosion_pct": str(snap.data["hold_weekly_erosion_pct"]),
+        },
+    )
     rid_disc = _insert_custom_rec(
         seeded_db, sku="OIL-001", competitor_id="DISC", recommended_option="MATCH",
         current_price=str(price), new_price=str(proposed), unit_cost=str(cost),
-        policy_sha256=pol_sha,
+        policy_sha256=pol_sha, rec_ev_fp=ev_fp,
     )
     rid_main = _insert_custom_rec(
         seeded_db, sku="OIL-001", competitor_id="MAIN", recommended_option="MATCH",
         current_price=str(price), new_price=str(proposed), unit_cost=str(cost),
-        policy_sha256=pol_sha,
+        policy_sha256=pol_sha, rec_ev_fp=ev_fp,
     )
     c1 = client.get(f"/api/recommendations/{rid_disc}").json()["shown_checksum"]
     c2 = client.get(f"/api/recommendations/{rid_main}").json()["shown_checksum"]
@@ -511,7 +539,10 @@ def test_overlapping_same_sku_national_price_blocked_across_competitors(seeded_d
         json={"reason": "Match MAIN too", "shown_checksum": c2},
     )
     assert overlap.status_code == 409
-    assert "overlapping" in overlap.json()["detail"].lower()
+    err_detail = overlap.json()["detail"]
+    assert isinstance(err_detail, dict)
+    assert "overlapping" in err_detail["message"].lower()
+    assert "OVERLAPPING_NATIONAL_PRICE_APPROVAL" in err_detail["reason_codes"]
 
 
 # ---------- 10. Concurrent approve/reject on two connections ----------

@@ -191,10 +191,33 @@ export interface Health {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    public reasonCodes: string[] = [],
+    public requiresRegeneration = false,
+  ) {
     super(message);
   }
 }
+
+export const REASON_GUIDANCE: Record<string, string> = {
+  STALE_COMPETITOR_OR_SALES_EVIDENCE: "Competitor or sales evidence changed — rerun the agent and review the updated proposal.",
+  MISSING_LIVE_COMPETITOR_EVIDENCE: "Competitor price evidence is missing — wait for fresh data or reject this recommendation.",
+  INCOMPLETE_LIVE_SALES_COVERAGE: "Sales history is incomplete — verify daily sales feeds before approving.",
+  EVIDENCE_NO_LONGER_QUALIFIES: "This gap no longer meets policy thresholds — reject or rerun the agent.",
+  COMPETITOR_WINNER_CHANGED: "A different competitor is now deeper — review the newer winning recommendation.",
+  STALE_OWN_PRICE: "Our shelf price changed since this proposal — regenerate before deciding.",
+  STALE_UNIT_COST: "Unit cost changed since this proposal — regenerate before deciding.",
+  STALE_POLICY: "Pricing policy changed — regenerate under the active policy version.",
+  STALE_MARKET_DATE: "Newer market data is available — review the latest date's recommendation.",
+  INVALIDATED_BY_AGENT: "This recommendation was superseded or invalidated by a newer agent run.",
+  REVISION_CONFLICT_OPEN: "A conflicting same-day revision exists — resolve or regenerate first.",
+  MISSING_EVIDENCE_FINGERPRINT: "Legacy price change lacks a scoped evidence fingerprint — regenerate before approval.",
+  MISSING_BUSINESS_CLOCK: "Business clock is unavailable; decisions are paused until price data loads.",
+  RISK_ACK_REQUIRED: "Check the assumption acknowledgement box before approving.",
+  CHECKSUM_REQUIRED: "Reload the recommendation so the review checksum binds to your decision.",
+};
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
@@ -205,11 +228,23 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let detail = res.statusText;
+    let reasonCodes: string[] = [];
+    let requiresRegeneration = false;
     try {
       const body = await res.json();
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      if (typeof body.detail === "string") {
+        detail = body.detail;
+      } else if (body.detail && typeof body.detail === "object") {
+        detail = typeof body.detail.message === "string" ? body.detail.message : JSON.stringify(body.detail);
+        if (Array.isArray(body.detail.reason_codes)) {
+          reasonCodes = body.detail.reason_codes.map(String);
+        }
+        requiresRegeneration = Boolean(body.detail.requires_regeneration);
+      } else {
+        detail = JSON.stringify(body.detail);
+      }
     } catch { /* not JSON */ }
-    throw new ApiError(res.status, detail);
+    throw new ApiError(res.status, detail, reasonCodes, requiresRegeneration);
   }
   return res.json() as Promise<T>;
 }

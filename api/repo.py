@@ -18,7 +18,7 @@ import hashlib
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -56,26 +56,67 @@ _DISPLAY_ONLY_KEYS = frozenset({
 })
 
 
+_REGEN_REASON_CODES = frozenset({
+    "INVALIDATED_BY_AGENT",
+    "REVISION_CONFLICT_OPEN",
+    "STALE_POLICY",
+    "STALE_OWN_PRICE",
+    "STALE_UNIT_COST",
+    "STALE_MARKET_DATE",
+    "STALE_COMPETITOR_OR_SALES_EVIDENCE",
+    "MISSING_LIVE_COMPETITOR_EVIDENCE",
+    "INCOMPLETE_LIVE_SALES_COVERAGE",
+    "EVIDENCE_NO_LONGER_QUALIFIES",
+    "COMPETITOR_WINNER_CHANGED",
+    "EVIDENCE_QUARANTINED",
+    "MISSING_EVIDENCE_FINGERPRINT",
+    "MISSING_LIVE_OWN_PRICE",
+    "MISSING_LIVE_UNIT_COST",
+    "MISSING_LIVE_PRODUCT_METADATA",
+})
+
+
+def _parse_dec(raw: Any) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        d = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        return None
+    return d if d.is_finite() else None
+
+
 class NotFound(Exception):
     pass
 
 
 class Conflict(Exception):
-    def __init__(self, message: str, *, reason_codes: list[str] | None = None):
+    def __init__(self, message: str, *, reason_codes: list[str] | None = None,
+                 requires_regeneration: bool | None = None):
         super().__init__(message)
         self.reason_codes = reason_codes or []
+        if requires_regeneration is None:
+            self.requires_regeneration = any(c in _REGEN_REASON_CODES for c in self.reason_codes)
+        else:
+            self.requires_regeneration = requires_regeneration
 
 
 class ChecksumRequired(Exception):
-    pass
+    def __init__(self, message: str, *, reason_codes: list[str] | None = None):
+        super().__init__(message)
+        self.reason_codes = reason_codes or ["CHECKSUM_REQUIRED"]
 
 
 class RiskAckRequired(Exception):
-    pass
+    def __init__(self, message: str, *, reason_codes: list[str] | None = None):
+        super().__init__(message)
+        self.reason_codes = reason_codes or ["RISK_ACK_REQUIRED"]
 
 
 class ClockUnavailable(Exception):
-    pass
+    def __init__(self, message: str, *, reason_codes: list[str] | None = None):
+        super().__init__(message)
+        self.reason_codes = reason_codes or ["MISSING_BUSINESS_CLOCK"]
 
 
 def _jsonable(row: dict[str, Any]) -> dict[str, Any]:
@@ -173,15 +214,25 @@ def evaluate_approvability(
     live competitor/sales/price/cost/product freshness, policy snapshot, and overlap."""
     proposal = detail.get("proposal") or {}
     scope = detail.get("scope") or {}
-    sku = scope.get("sku")
-    comp_id = scope.get("competitor_id")
+    raw_sku = scope.get("sku")
+    sku = raw_sku.strip() if isinstance(raw_sku, str) else ""
+    raw_comp_id = scope.get("competitor_id")
+    comp_id = raw_comp_id.strip() if isinstance(raw_comp_id, str) else ""
+    raw_cat = scope.get("category")
+    scope_category = raw_cat.strip() if isinstance(raw_cat, str) else ""
+    scope_key = str(detail.get("scope_key") or "").strip()
     rec_id = UUID(str(detail["id"]))
     rec_opt = proposal.get("recommended_option")
     options = proposal.get("options") or []
     checks = detail.get("constraints_checked") or []
     evidence = detail.get("evidence") or []
     as_of_raw = detail.get("as_of_date")
-    as_of = date.fromisoformat(str(as_of_raw)) if as_of_raw else None
+    as_of = None
+    if as_of_raw:
+        try:
+            as_of = date.fromisoformat(str(as_of_raw))
+        except ValueError:
+            as_of = None
 
     reason_codes: list[str] = []
     stale_reasons: list[str] = []
@@ -216,11 +267,11 @@ def evaluate_approvability(
     # 4. Determine whether this is a material price change vs legacy no-action HOLD
     curr_p_raw = proposal.get("current_price")
     new_p_raw = proposal.get("new_price")
-    price_differs = (
-        curr_p_raw is not None
-        and new_p_raw is not None
-        and Decimal(str(curr_p_raw)) != Decimal(str(new_p_raw))
-    )
+    unit_cost_raw = proposal.get("unit_cost")
+    curr_p_dec = _parse_dec(curr_p_raw)
+    new_p_dec = _parse_dec(new_p_raw)
+    unit_cost_dec = _parse_dec(unit_cost_raw)
+    price_differs = curr_p_dec is not None and new_p_dec is not None and curr_p_dec != new_p_dec
     is_material_price_change = bool(
         (rec_opt is not None and rec_opt != "HOLD")
         or price_differs
@@ -228,19 +279,44 @@ def evaluate_approvability(
     )
     is_structured_rec = bool(
         options
-        or proposal.get("unit_cost") is not None
+        or unit_cost_raw is not None
         or proposal.get("proposal_schema_version") is not None
     )
     requires_strict_validation = is_material_price_change or is_structured_rec
+
+    # 4b. Required scope & identity validation for material / structured recommendations (P1!)
+    if requires_strict_validation:
+        if not sku:
+            _add("MISSING_OR_INVALID_SKU", "recommendation missing valid non-empty SKU", stale=True)
+        if not comp_id:
+            _add("MISSING_OR_INVALID_COMPETITOR_ID", "recommendation missing valid competitor_id", stale=True)
+        if not scope_category:
+            _add("MISSING_OR_INVALID_CATEGORY", "recommendation missing valid category", stale=True)
+        if sku and comp_id:
+            expected_prefix = f"sku={sku}|competitor={comp_id}"
+            if scope_key != expected_prefix and not scope_key.startswith(f"{expected_prefix}|"):
+                _add(
+                    "INCONSISTENT_SCOPE_KEY",
+                    f"scope_key {scope_key!r} does not match scope sku={sku!r}, competitor={comp_id!r}",
+                    stale=True,
+                )
+        if as_of is None:
+            _add("INVALID_AS_OF_DATE", f"invalid or missing as_of_date {as_of_raw!r}", stale=True)
+        if curr_p_raw is not None and (curr_p_dec is None or curr_p_dec <= 0):
+            _add("INVALID_PRICE_VALUE", f"invalid current_price {curr_p_raw!r}")
+        if new_p_raw is not None and (new_p_dec is None or new_p_dec <= 0):
+            _add("INVALID_PRICE_VALUE", f"invalid new_price {new_p_raw!r}")
+        if unit_cost_raw is not None and (unit_cost_dec is None or unit_cost_dec < 0):
+            _add("INVALID_PRICE_VALUE", f"invalid unit_cost {unit_cost_raw!r}")
 
     # 5. Consistency & completeness of options, prices, evidence, and policy
     if is_material_price_change:
         if not options:
             _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing options list")
-        if curr_p_raw is None or new_p_raw is None:
-            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing current_price or new_price")
-        if proposal.get("unit_cost") is None:
-            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing unit_cost")
+        if curr_p_dec is None or new_p_dec is None:
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing valid current_price or new_price")
+        if unit_cost_dec is None:
+            _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing valid unit_cost")
         if not evidence:
             _add("INCOMPLETE_PRICE_CHANGE_PROPOSAL", "material price-change proposal missing source evidence")
         if not (detail.get("policy_sha256") or proposal.get("policy_sha256")):
@@ -256,14 +332,14 @@ def evaluate_approvability(
             sel = matches[0]
             if sel.get("passes_guardrails") is False:
                 _add("CONSTRAINT_CHECK_FAILED", f"selected option {rec_opt!r} failed guardrails")
-            if (
-                new_p_raw is not None
-                and sel.get("new_price") is not None
-                and Decimal(str(sel["new_price"])) != Decimal(str(new_p_raw))
-            ):
+            opt_p_raw = sel.get("new_price")
+            opt_p_dec = _parse_dec(opt_p_raw)
+            if opt_p_raw is not None and (opt_p_dec is None or opt_p_dec <= 0):
+                _add("INVALID_PRICE_VALUE", f"invalid selected option new_price {opt_p_raw!r}")
+            elif new_p_dec is not None and opt_p_dec is not None and opt_p_dec != new_p_dec:
                 _add(
                     "INCONSISTENT_PROPOSAL",
-                    f"inconsistent proposal: new_price {new_p_raw} != option price {sel['new_price']}",
+                    f"inconsistent proposal: new_price {new_p_raw} != option price {opt_p_raw}",
                 )
 
     # 6. Constraint checks for SELECTED option (detect failed, missing, duplicated, contradictory)
@@ -302,8 +378,20 @@ def evaluate_approvability(
 
     # 8. Required live DB inputs — NO silent fallback to historical proposal values for structured/material recs
     rec_ev_fp = detail.get("recommendation_evidence_fingerprint") or proposal.get("recommendation_evidence_fingerprint")
+    if is_material_price_change and not rec_ev_fp:
+        _add(
+            "MISSING_EVIDENCE_FINGERPRINT",
+            "material price-change recommendation missing recommendation_evidence_fingerprint; regenerate before approval",
+            stale=True,
+        )
     if now is None:
         _add("MISSING_BUSINESS_CLOCK", "business clock unavailable; no price data exists", stale=True)
+    elif as_of is not None and as_of > now.date() and requires_strict_validation:
+        _add(
+            "FUTURE_AS_OF_DATE",
+            f"recommendation as_of_date {as_of.isoformat()} is after business clock date {now.date().isoformat()}",
+            stale=True,
+        )
     elif sku:
         # 8a. Market date freshness (newer business date supersedes older pending recommendation)
         if as_of is not None and as_of < now.date() and (rec_ev_fp or is_material_price_change):
@@ -325,32 +413,38 @@ def evaluate_approvability(
         if requires_strict_validation:
             if live_prod is None:
                 _add("MISSING_LIVE_PRODUCT_METADATA", f"missing live core.product row for {sku}", stale=True)
+            elif scope_category and str(live_prod["category"]) != scope_category:
+                _add(
+                    "INCONSISTENT_PRODUCT_CATEGORY",
+                    f"scope category {scope_category!r} != live product category {live_prod['category']!r}",
+                    stale=True,
+                )
             if live_price_row is None:
                 _add("MISSING_LIVE_OWN_PRICE", f"missing live facts.our_price row for {sku}", stale=True)
             if live_prod is not None and live_prod["cost"] is None:
                 _add("MISSING_LIVE_UNIT_COST", f"missing live unit cost for {sku}", stale=True)
 
-        if live_price_row is not None and curr_p_raw is not None:
-            if Decimal(str(live_price_row["price"])) != Decimal(str(curr_p_raw)):
+        if live_price_row is not None and curr_p_dec is not None:
+            if Decimal(str(live_price_row["price"])) != curr_p_dec:
                 _add(
                     "STALE_OWN_PRICE",
                     f"current shelf price changed since proposal (proposal={curr_p_raw}, live={live_price_row['price']})",
                     stale=True,
                 )
 
-        if live_prod is not None and proposal.get("unit_cost") is not None:
-            if Decimal(str(live_prod["cost"])) != Decimal(str(proposal["unit_cost"])):
+        if live_prod is not None and unit_cost_dec is not None:
+            if Decimal(str(live_prod["cost"])) != unit_cost_dec:
                 _add(
                     "STALE_UNIT_COST",
-                    f"unit cost changed since proposal (proposal={proposal['unit_cost']}, live={live_prod['cost']})",
+                    f"unit cost changed since proposal (proposal={unit_cost_raw}, live={live_prod['cost']})",
                     stale=True,
                 )
 
         # Live exact hard constraint check using LIVE values ONLY (never historical fallback when required)
-        if live_price_row is not None and live_prod is not None and new_p_raw is not None:
+        if live_price_row is not None and live_prod is not None and new_p_dec is not None and new_p_dec > 0:
             live_checks = eng.check_exact_price_constraints(
                 current_price=Decimal(str(live_price_row["price"])),
-                proposed_price=Decimal(str(new_p_raw)),
+                proposed_price=new_p_dec,
                 cost=Decimal(str(live_prod["cost"])),
                 margin_floor_pct=Decimal(str(current_snap.data["margin_floor_pct"])),
                 max_price_step_pct=Decimal(str(current_snap.data["max_price_step_pct"])),

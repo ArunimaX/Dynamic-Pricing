@@ -1,13 +1,14 @@
-"""The LLM edge (DP-3): LangChain → local Ollama model writes optional supplementary wording.
+"""The LLM edge (DP-3): LangChain → local Ollama model writes optional supplementary notes.
 
-The deterministic template (`narrator.template_narrative`) is always the authoritative
-recommendation. Optional LLM prose is accepted ONLY if:
-1. Groundedness: every number in the LLM answer appears in the computed facts.
-2. Sentence-level semantic verification: no sentence contradicts `facts["option"]`
-   (with or without an introductory verb like "recommend"), no mixed/ambiguous action
-   polarities across clauses or sentences, no invented certainty, no reversed P10/P90
-   ranges, no reversed HOLD vs selected margins, and no unit-price-as-profit attribution.
-If semantics cannot be verified reliably, we fail closed to the deterministic template.
+IMPORTANT: Free-form natural language cannot be exhaustively verified by heuristics.
+Therefore:
+- The deterministic template (`narrator.template_narrative`) is the SOLE authoritative
+  commercial decision and numerical explanation.
+- Optional LLM prose is strictly constrained to non-contradictory supplementary wording:
+  no negations, no double negatives, no upward/opposite price movements, no contradictory
+  or ambiguous action directives, no reversed percentage directions, no unsupported
+  financial/target multipliers, and no certainty claims.
+- Whenever reliability cannot be established, we fail closed to the deterministic template.
 """
 import hashlib
 import re
@@ -30,15 +31,34 @@ SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])\s+")
 
 _CERTAINTY_RE = re.compile(
     r"\b(guarantee[sd]?|definitely|certainly|100%\s+certain|no\s+risk|risk[- ]free|"
-    r"proven\s+to|sure\s+to|always\s+earns?|will\s+certainly|will\s+(?:definitely\s+)?earn)\b",
+    r"proven\s+to|sure\s+to|always\s+earns?|will\s+certainly|will\s+(?:definitely\s+)?earn|"
+    r"double|triple|skyrocket|boost\s+sales|beat\s+all\s+targets)\b",
     re.IGNORECASE,
 )
 
-# Sentence-level action polarity detectors (work with OR without introductory verbs)
+# Reject negations and double negatives inside supplementary prose (architectural fail-closed guard)
+_NEGATION_RE = re.compile(
+    r"\b(do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|should\s+not|shouldn't|"
+    r"would\s+not|wouldn't|will\s+not|won't|cannot|can't|never|avoid|refuse|"
+    r"no\s+longer|stop\s+matching|not\s+(?:match|hold|beat|cut|lower|drop|raise|increase))\b",
+    re.IGNORECASE,
+)
+
+# Reject upward / opposite price movements (never recommended by Competitive undercut response)
+_UPWARD_MOVE_RE = re.compile(
+    r"\b(rais(?:e|ing)|increas(?:e|ing)|hik(?:e|ing)|lift(?:ing)?|bump(?:ing)?|"
+    r"push(?:ing)?\s+up|mark(?:ing)?\s+up|charge\s+more|step(?:ping)?\s+up)\b",
+    re.IGNORECASE,
+)
+
+# Reject ambiguous/hedged action phrasing or reversed percentage direction
+_REVERSED_DIRECTION_RE = re.compile(r"\bcheaper\s+than\s+us\b", re.IGNORECASE)
+
 _ACTION_PATTERNS: dict[str, re.Pattern[str]] = {
     "HOLD": re.compile(
         r"\b(hold(?:ing)?|keep(?:ing)?\s+(?:our|the)?\s*price|keep(?:ing)?\s+prices?\s+unchanged|"
-        r"maintain(?:ing)?|stay(?:ing)?\s+at|no\s+price\s+change|leave\s+(?:the\s+)?price)\b",
+        r"maintain(?:ing)?|stay(?:ing)?\s+at|no\s+price\s+change|leave\s+(?:the\s+)?price|"
+        r"wait\s+before\s+changing)\b",
         re.IGNORECASE,
     ),
     "MATCH": re.compile(
@@ -83,7 +103,7 @@ def make_llm() -> tuple[BaseChatModel | None, str]:
     names = {m.get("name", "") for m in tags.get("models", [])}
     if not any(n == s.ollama_model or n.startswith(s.ollama_model + ":") for n in names):
         return None, f"model {s.ollama_model} not pulled (run: ollama pull {s.ollama_model})"
-    from langchain_ollama import ChatOllama   # imported lazily: only needed when Ollama is up
+    from langchain_ollama import ChatOllama
     llm = ChatOllama(model=s.ollama_model, base_url=s.ollama_base_url, temperature=0, num_predict=180,
                      client_kwargs={"timeout": s.llm_timeout_seconds})
     return llm, "ok"
@@ -111,31 +131,47 @@ def _compatible_polarities(option: str) -> set[str]:
 
 
 def verify_semantics(text: str, facts: dict[str, str]) -> tuple[bool, list[str]]:
-    """Sentence-level semantic verification (fail closed to template on any ambiguity or conflict)."""
+    """Fail-closed semantic bounds for supplementary notes.
+
+    NOTE: Does NOT claim exhaustive verification of arbitrary free-form prose.
+    The deterministic template always remains the authoritative recommendation.
+    """
     issues: list[str] = []
     lower = text.lower()
     option = facts.get("option", "").upper().strip()
     allowed_polarities = _compatible_polarities(option)
 
-    # 1. Invented certainty
     if _CERTAINTY_RE.search(text):
-        issues.append("invented certainty phrasing detected")
+        issues.append("unsupported certainty or financial claim detected")
 
-    # 2. Ambiguous hedging between actions (e.g. "either hold or match", "hold or cut")
+    if _NEGATION_RE.search(text):
+        issues.append("negation or double negative detected in supplementary note")
+
+    if _UPWARD_MOVE_RE.search(text):
+        issues.append("opposite/upward price movement phrase detected")
+
+    gap = facts.get("gap_pct", "")
+    disc = facts.get("competitor_discount_pct", "")
+    if _REVERSED_DIRECTION_RE.search(text):
+        # Reject using gap_pct (our premium) as "cheaper than us"
+        if gap and disc and Decimal(gap) != Decimal(disc) and re.search(rf"{re.escape(gap)}\s*%\s*cheaper", lower):
+            issues.append("reversed percentage direction: premium quoted as rival discount")
+
     if re.search(r"\beither\b.+\bor\b", lower) or re.search(
         r"\b(hold|match|beat|cut|lower)\b\s+(?:at\s+£?\d+(?:\.\d+)?\s+)?or\s+\b(hold|match|beat|cut|lower)\b",
         lower,
-    ):
+    ) or re.search(r"\bholding\s+or\s+matching\b|\bmatching\s+or\s+holding\b", lower):
         issues.append("ambiguous action alternatives detected")
 
-    # 3. Classify EVERY sentence independently (works with OR without intro verbs)
     seen_polarities: set[str] = set()
     for sentence in [s.strip() for s in SENTENCE_SPLIT.split(text) if s.strip()]:
         sent_pols: set[str] = set()
         for label, pat in _ACTION_PATTERNS.items():
             if pat.search(sentence):
-                # Do not treat comparative baseline clauses like "vs £554 if we hold" as HOLD directive
-                if label == "HOLD" and re.search(r"\b(vs|compared\s+with|if\s+we)\s+(?:£?\d+(?:\.\d+)?\s+)?(?:if\s+we\s+)?hold\b", sentence, re.IGNORECASE):
+                if label == "HOLD" and re.search(
+                    r"\b(vs|compared\s+with|if\s+we)\s+(?:£?\d+(?:\.\d+)?\s+)?(?:if\s+we\s+)?hold\b",
+                    sentence, re.IGNORECASE,
+                ):
                     continue
                 sent_pols.add(label)
         if not sent_pols:
@@ -150,13 +186,10 @@ def verify_semantics(text: str, facts: dict[str, str]) -> tuple[bool, list[str]]
     if len(seen_polarities) > 1 and "HOLD" in seen_polarities and (seen_polarities & {"MATCH", "BEAT", "CUT"}):
         issues.append(f"contradictory multiple action polarities: {sorted(seen_polarities)}")
 
-    # 4. Reversed P10/P90 monetary range
     for lo_s, hi_s in _RANGE_RE.findall(text):
         if Decimal(lo_s) > Decimal(hi_s):
             issues.append(f"reversed monetary range: {lo_s} > {hi_s}")
 
-    # 5. Swapped existing numbers (unit/role swaps)
-    gap = facts.get("gap_pct", "")
     days = facts.get("days", "")
     if gap and days and Decimal(gap) != Decimal(days):
         if re.search(rf"\b{re.escape(gap)}\s+days?\b", lower):
@@ -183,10 +216,7 @@ def verify_semantics(text: str, facts: dict[str, str]) -> tuple[bool, list[str]]
         if re.search(rf"\bour\s+(?:price\s+)?£\s*{re.escape(their_p)}\b", lower):
             issues.append("swapped number: competitor price labelled as our price")
 
-    # 6. Incorrect profit attribution (unit shelf price quoted as profit/margin)
-    unit_prices = {
-        Decimal(p).normalize() for p in (our_p, their_p, new_p) if p
-    }
+    unit_prices = {Decimal(p).normalize() for p in (our_p, their_p, new_p) if p}
     margin_vals = {
         Decimal(m).normalize() for m in (margin_p50, hold_p50, facts.get("margin_p10", ""), facts.get("margin_p90", "")) if m
     }

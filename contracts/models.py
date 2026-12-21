@@ -124,3 +124,10 @@ class DecisionRequest(_Strict):
         if len(v.strip()) < 3:
             raise ValueError("a reason of at least 3 characters is required")
         return v.strip()
+
+
+class ApiErrorDetail(_Strict):
+    """Structured error payload preserved across the FastAPI boundary."""
+    message: str
+    reason_codes: list[str] = Field(default_factory=list)
+    requires_regeneration: bool = False

@@ -117,3 +117,28 @@ All 6 independent review findings on commit `3ecb35c` were **confirmed by failin
 - **Sensitivity (`2026-11-29`):** `10` total — **`8 HOLD / 2 MATCH / 0 BEAT`** (unchanged; zero-halo `10 HOLD`).
 - **Browser E2E (`http://127.0.0.1:5173`, `0` console errors):** `OIL-001` showed `Blocked` badge and `Approval blocked.` banner (`EVIDENCE_NO_LONGER_QUALIFIES`) with `Approve` disabled and `Reject` enabled; unrelated `SNK-004` stayed unblocked; `#/history` showed `Record intact · 11 entries checked` and `Sunflower Oil 1L invalidated due to stale evidence (EVIDENCE_NO_LONGER_QUALIFIES)`.
 - **Migration `004` rollback note:** rolling back `004` drops indexes `ix_rec_evidence_fp`, `ix_rec_agent_status_asof` and nullable columns `cycle_data_fingerprint`, `recommendation_evidence_fingerprint`, `invalidated_at`, `invalidation_reason` (export CSVs before rolling back). All v1/Phase 1E rows and append-only `audit.log` remain intact.
+
+---
+
+## Phase 1E-A2 Final Approval Contract, Concurrency & Recovery Closure
+
+All **5** independent review findings on commit `4b5dd03` were confirmed by failing-first tests and closed without rewriting unrelated architecture or editing applied migrations:
+
+1. **P1 — Required Pricing Scope Validation (`api/repo.py`):** Removed the truthy `elif sku:` bypass. Material/structured proposals now fail closed (`409`) on missing/empty/whitespace `sku`, `competitor_id`, or `category`; mismatched `scope_key`; missing `recommendation_evidence_fingerprint` (pre-004 material recommendations require regeneration); invalid/non-finite/non-positive prices (no HTTP 500); nonexistent product; inconsistent `core.product.category`; or `as_of_date > business_clock`. Legacy no-action `HOLD` stubs remain readable and distinct.
+2. **P1 — Deterministic Concurrency Serialization & Invariant:**
+   - *Invariant:* every material approval is attributable to an authoritative evidence version valid at the transaction's `pg_advisory_xact_lock(hashtextextended('national_price_sku:' || sku, 0))` serialization point.
+   - *Coordinated supported writers:* `api/repo.decide()`, `agents/competitive/store.save()`, and `mockworld/load.load()` all acquire sorted per-SKU advisory locks. (External ad-hoc SQL writers must acquire the same advisory lock before mutating `facts.*`/`core.product` — advisory locks do not protect uncoordinated external writers.)
+   - Verified deterministically using `threading.Event` and `threading.Barrier` (zero sleeps) across Cases A–E: approve-before-revision, revision-before-approve, overlapping lock hold, rolled-back revision, and two competing approvals + concurrent revision.
+3. **P1 — Complete Migration 004 Export & Field-by-Field Recovery:**
+   - *Quiesce writers first* (stop API & agent jobs). Export all 7 columns (`policy_sha256`, `data_fingerprint`, `content_checksum`, `cycle_data_fingerprint`, `recommendation_evidence_fingerprint`, `invalidated_at`, `invalidation_reason`) plus every `recs.revision_conflict` row (`OPEN` and `RESOLVED`) in a single repeatable-read snapshot (`BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;`).
+   - Verified field-by-field exact equality (timestamps, fingerprints, invalidation reasons, conflict UUIDs, audit chain) across rollback (`004` then `003`) → reapply (`003` then `004`) → restore in `test_p1_migration_004_field_by_field_recovery`.
+4. **P2 — Authoritative AI Explanation Safety:** Deterministic template is explicitly the **sole authoritative decision and numeric explanation**; optional LLM text is constrained strictly to non-contradictory supplementary notes (rejects negations, double negatives, upward price moves such as `"Raise the price now."`, reversed percentage directions, unsupported multipliers/certainty claims). UI explicitly labels optional LLM text as *non-authoritative*. Free-form prose is **not** claimed to be exhaustively verified.
+5. **P2 — Structured API Error Contracts (`contracts/models.py`, `api/main.py`, `ui/cockpit/src/api.ts`):** Added typed `ApiErrorDetail(message, reason_codes, requires_regeneration)` returned across `404`/`409`/`422`/`503` (zero stack traces or raw DB internals). Frontend supports both legacy string `detail` and structured objects, mapping known codes to commercial guidance and persisting conflict toast feedback across auto-refresh.
+
+### Phase 1E-A2 Final Totals
+- **Pytest:** `196 passed, 0 failed` (`ALL_EXIT=0`)
+- **Engine coverage:** `engines/competitive.py` — `292` stmts, `0` miss, `86` branches, `0` partial (**100%**)
+- **Expanded backend coverage:** `1,614` stmts, `87` miss, `550` branches, `41` partial (**93%**)
+- **Frontend:** `tsc --noEmit` (exit `0`), `npm run build` (exit `0`)
+- **Sensitivity (`2026-11-29`):** `10` total — **`8 HOLD / 2 MATCH / 0 BEAT`**; zero-halo **`10 HOLD`**; `OIL-006` unchanged at `4.85% < 6.0%`.
+- **Browser E2E (`http://127.0.0.1:5173`, `0` console errors):** verified live `OIL-001` stale banner before rerun (`EVIDENCE_NO_LONGER_QUALIFIES`), `Approve` disabled / `Reject` enabled, and two-tab `OIL-002` structured `409` (`ALREADY_DECIDED`) with persistent toast surviving refresh.
