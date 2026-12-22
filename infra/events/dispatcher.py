@@ -61,7 +61,7 @@ def recover_expired_leases(
     rows = conn.execute(text("""
         SELECT delivery_id, event_id, consumer_id, attempt_count, lease_generation
         FROM events.delivery
-        WHERE status = 'PROCESSING' AND lease_expires_at <= now()
+        WHERE status = 'PROCESSING' AND lease_expires_at <= clock_timestamp()
         ORDER BY lease_expires_at, delivery_id
         LIMIT :lim
         FOR UPDATE SKIP LOCKED
@@ -75,7 +75,7 @@ def recover_expired_leases(
         conn.execute(text("""
             UPDATE events.delivery
             SET status = :st,
-                next_attempt_at = now() + make_interval(secs => :delay),
+                next_attempt_at = clock_timestamp() + make_interval(secs => :delay),
                 lease_owner = NULL,
                 lease_token = NULL,
                 lease_expires_at = NULL,
@@ -137,21 +137,22 @@ def claim_deliveries(
         FROM events.delivery d
         JOIN events.outbox o ON o.event_id = d.event_id
         WHERE d.status IN ('PENDING', 'RETRY_WAIT')
-          AND d.next_attempt_at <= now()
+          AND d.next_attempt_at <= clock_timestamp()
           {consumer_filter}
           AND (
               o.aggregate_version IS NULL
               OR NOT EXISTS (
                   SELECT 1
                   FROM events.outbox prev_o
-                  LEFT JOIN events.delivery prev_d
+                  JOIN events.delivery prev_d
                     ON prev_d.event_id = prev_o.event_id AND prev_d.consumer_id = d.consumer_id
                   WHERE prev_o.aggregate_type = o.aggregate_type
                     AND prev_o.aggregate_id = o.aggregate_id
+                    AND prev_o.world_version IS NOT DISTINCT FROM o.world_version
                     AND prev_o.scenario_id = o.scenario_id
                     AND prev_o.aggregate_version IS NOT NULL
                     AND prev_o.aggregate_version < o.aggregate_version
-                    AND COALESCE(prev_d.status, 'MISSING') <> 'SUCCEEDED'
+                    AND prev_d.status <> 'SUCCEEDED'
               )
           )
         ORDER BY d.next_attempt_at, o.occurred_at, d.delivery_id
@@ -171,7 +172,7 @@ def claim_deliveries(
                 lease_owner = :wid,
                 lease_token = :tok,
                 lease_generation = :gen,
-                lease_expires_at = now() + make_interval(secs => :lease_secs)
+                lease_expires_at = clock_timestamp() + make_interval(secs => :lease_secs)
             WHERE delivery_id = :did
             RETURNING lease_expires_at
         """), {
@@ -217,7 +218,7 @@ def _assert_active_lease(conn: Connection, delivery_id: UUID, lease_token: UUID,
         raise InvalidLeaseError(
             f"stale lease for delivery {delivery_id}: status={status}, gen={cur_gen} vs {lease_generation}"
         )
-    expired = conn.execute(text("SELECT now() >= :exp"), {"exp": exp}).scalar_one()
+    expired = conn.execute(text("SELECT clock_timestamp() >= :exp"), {"exp": exp}).scalar_one()
     if expired:
         raise InvalidLeaseError(f"lease expired for delivery {delivery_id}")
     return eid, cid, attempts
@@ -247,7 +248,7 @@ def ack_delivery(
     conn.execute(text("""
         UPDATE events.delivery
         SET status = 'SUCCEEDED',
-            completed_at = now(),
+            completed_at = clock_timestamp(),
             lease_owner = NULL,
             lease_token = NULL,
             lease_expires_at = NULL,
@@ -288,7 +289,7 @@ def fail_delivery(
     conn.execute(text("""
         UPDATE events.delivery
         SET status = :st,
-            next_attempt_at = now() + make_interval(secs => :delay),
+            next_attempt_at = clock_timestamp() + make_interval(secs => :delay),
             lease_owner = NULL,
             lease_token = NULL,
             lease_expires_at = NULL,

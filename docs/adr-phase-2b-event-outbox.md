@@ -32,6 +32,13 @@ Events carry immutable source identifiers and evidence fingerprints only — nev
 - **Reference consumers (`infra/events/reference_consumers.py`):** `commercial.recommendation_projection.v1` and `inventory.evidence_projection.v1` (explicit opt-in registration via `register_reference_subscriptions()`, never auto-started in FastAPI).
 - **Verified acceptance:** `270 passed, 0 failed` (`contracts/events.py` `98%`, `infra/events/consumer.py` `98%`, `infra/events/retry.py` `100%`, `engines/competitive.py` `100%`, combined event+engine `97%`).
 
+## 6. Phase 2B-A1 Independent Review Remediation
+- **A1-01 (Lease wall-clock correctness):** Replaced `now()` with `clock_timestamp()` in all lease expiration, claim eligibility, recovery, acknowledgement, and retry scheduling predicates so long-running open transactions cannot pass lease checks with a stale transaction-start timestamp.
+- **A1-02 (Ordering & late subscribers):** `claim_deliveries()` uses an `INNER JOIN` on `events.delivery` for the same `consumer_id` so unsubscribed event types and pre-subscription events never permanently block newer versions.
+- **A1-03 (World-version isolation):** Forward-only migration `012_event_ordering_and_world_isolation.sql` replaces `ix_events_outbox_agg_version` with a null-safe unique index including `COALESCE(world_version, '')`. Ordering predicates use `IS NOT DISTINCT FROM` on `world_version`.
+- **A1-04 / A1-05 (Real fault injection):** Verified long-running stale-handler rollback (`clock_timestamp()`), real subprocess termination after claim (`F04`), and real `pg_terminate_backend()` on a dedicated test-owned session (`F10`).
+- **A1-07 (Requeue auth):** `requeue_dead_letter()` enforces deny-by-default `operator_role == "EVENT_OPERATOR"`.
+
 ## 4. Diagrams
 
 ### Atomic Event Publication

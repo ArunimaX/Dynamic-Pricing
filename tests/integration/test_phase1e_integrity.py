@@ -675,6 +675,7 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
         "009_inventory_planning_separation.sql",
         "010_event_outbox.sql",
         "011_event_projections.sql",
+        "012_event_ordering_and_world_isolation.sql",
     ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid
