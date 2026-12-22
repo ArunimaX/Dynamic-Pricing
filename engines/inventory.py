@@ -479,10 +479,20 @@ def effective_shipment_state_as_of(
     has_links = any(lk.shipment_id == shipment.shipment_id for lk in receipt_links)
 
     if all_revs_for_shipment:
+        has_null_eta_link = any(
+            lk.shipment_id == shipment.shipment_id and lk.eta_revision_id is None
+            for lk in receipt_links
+        )
         planning_revs = [
             rv for rv in all_revs_for_shipment
             if rv.revision_kind == "PLANNING" and rv.revision_id not in receipt_rev_ids
         ]
+        # M1-02: If a shipment has legacy receipt links missing eta_revision_id AND no
+        # authoritative initial planning revision (is_initial=True), non-initial rows that
+        # defaulted to revision_kind='PLANNING' cannot be trusted as planning authority.
+        has_initial_plan = any(rv.is_initial for rv in planning_revs)
+        if has_null_eta_link and not has_initial_plan:
+            return None
         # BV-02: if revisions exist but NONE are authoritative planning revisions, refuse to guess!
         if not planning_revs:
             return None
@@ -564,6 +574,10 @@ def project_inbound_by_horizon(
         )
         if state is None:
             receipt_rev_ids = {lk.eta_revision_id for lk in receipt_links if lk.eta_revision_id is not None}
+            has_null_eta_link = any(
+                lk.shipment_id == sh.shipment_id and lk.eta_revision_id is None
+                for lk in receipt_links
+            )
             planning_revs = [
                 rv for rv in all_revs
                 if rv.revision_kind == "PLANNING" and rv.revision_id not in receipt_rev_ids
@@ -573,6 +587,18 @@ def project_inbound_by_horizon(
                     code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
                     severity="WARNING",
                     message=f"legacy shipment {sh.source_ref} lacks initial ETA history; excluded to prevent future leakage",
+                    sku=sku,
+                    location_id=location_id,
+                    ref=sh.source_ref,
+                ))
+            elif has_null_eta_link and not any(rv.is_initial for rv in planning_revs):
+                issues.append(InventoryQualityIssue(
+                    code="LEGACY_AMBIGUOUS_RECEIPT_PROVENANCE",
+                    severity="WARNING",
+                    message=(
+                        f"legacy shipment {sh.source_ref} has receipt link(s) missing eta_revision_id "
+                        "and no authoritative initial planning revision; projected inbound excluded"
+                    ),
                     sku=sku,
                     location_id=location_id,
                     ref=sh.source_ref,
