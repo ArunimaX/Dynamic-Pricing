@@ -7,6 +7,7 @@ forbids undeclared fields (`extra="forbid"`).
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
@@ -262,6 +263,7 @@ class InboundEtaRevision(_Strict):
     reason: str | None = None
     source_ref: str = Field(min_length=1)
     is_initial: bool = False
+    revision_kind: Literal["PLANNING", "RECEIPT"] = "PLANNING"
 
     @model_validator(mode="after")
     def _ordered_times(self) -> "InboundEtaRevision":

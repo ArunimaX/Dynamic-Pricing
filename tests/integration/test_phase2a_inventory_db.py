@@ -80,7 +80,8 @@ def test_migration_upgrade_from_004_preserves_phase1e_evidence_and_is_idempotent
         conn.execute(text(
             "DELETE FROM public.schema_migrations WHERE filename IN "
             "('005_inventory_foundation.sql', '006_inventory_hardening.sql', "
-            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql')"
+            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql', "
+            "'009_inventory_planning_separation.sql')"
         ))
 
     load(test_db_url)
@@ -100,13 +101,14 @@ def test_migration_upgrade_from_004_preserves_phase1e_evidence_and_is_idempotent
     )
     assert ap["status"] == "APPROVED"
 
-    # Now upgrade 004 -> 005..008
+    # Now upgrade 004 -> 005..009
     applied = migrate(test_db_url, reset=False)
     assert applied == [
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
         "007_inventory_temporal_integrity.sql",
         "008_inventory_receipt_evidence.sql",
+        "009_inventory_planning_separation.sql",
     ]
     # Repeated migration is a no-op
     assert migrate(test_db_url, reset=False) == []
@@ -383,15 +385,17 @@ def test_inventory_schema_recovery_export_and_restore(test_db_url):
         conn.execute(text(
             "DELETE FROM public.schema_migrations WHERE filename IN "
             "('005_inventory_foundation.sql', '006_inventory_hardening.sql', "
-            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql')"
+            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql', "
+            "'009_inventory_planning_separation.sql')"
         ))
 
-    # Reapply 005..008 and restore
+    # Reapply 005..009 and restore
     assert migrate(test_db_url, reset=False) == [
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
         "007_inventory_temporal_integrity.sql",
         "008_inventory_receipt_evidence.sql",
+        "009_inventory_planning_separation.sql",
     ]
     _setup_inv_baseline(test_db_url)
     with eng.begin() as conn:

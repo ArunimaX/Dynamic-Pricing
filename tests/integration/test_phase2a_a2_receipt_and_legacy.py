@@ -71,7 +71,7 @@ def _mv(key: str, mtype: MovementType, qty: int, ev: datetime, *, avail=None,
 
 def test_a2_01_out_of_order_partial_receipts_all_four_cutoffs_from_pg(test_db_url):
     """Exact A2-01 counterexample: Receipt A (40, Dec 5/5) persisted BEFORE Receipt B (30, Dec 3/6)."""
-    assert CALCULATION_VERSION == "inv-engine@1.2.0"
+    assert CALCULATION_VERSION == "inv-engine@1.3.0"
     _setup(test_db_url)
     eng = get_engine(test_db_url)
 

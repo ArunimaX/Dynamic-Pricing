@@ -328,10 +328,10 @@ def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
         text("""
             INSERT INTO inventory.inbound_eta_revision
               (revision_id, shipment_id, expected_arrival, expected_qty, received_qty,
-               status, effective_at, available_at, reason, source_ref, is_initial)
+               status, effective_at, available_at, reason, source_ref, is_initial, revision_kind)
             VALUES
               (:revision_id, :shipment_id, :expected_arrival, :expected_qty, :received_qty,
-               :status, :effective_at, :available_at, :reason, :source_ref, :is_initial)
+               :status, :effective_at, :available_at, :reason, :source_ref, :is_initial, :revision_kind)
             ON CONFLICT (revision_id) DO NOTHING
             RETURNING revision_id
         """),
@@ -347,6 +347,7 @@ def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
             "reason": rev.reason,
             "source_ref": rev.source_ref,
             "is_initial": rev.is_initial,
+            "revision_kind": rev.revision_kind,
         },
     ).scalar()
     if row is not None:
@@ -354,7 +355,7 @@ def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
     existing = conn.execute(
         text("""
             SELECT shipment_id, expected_arrival, expected_qty, received_qty,
-                   status, effective_at, available_at, reason, source_ref, is_initial
+                   status, effective_at, available_at, reason, source_ref, is_initial, revision_kind
             FROM inventory.inbound_eta_revision
             WHERE revision_id = :rid
         """),
@@ -371,6 +372,7 @@ def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
         "reason": rev.reason,
         "source_ref": rev.source_ref,
         "is_initial": rev.is_initial,
+        "revision_kind": rev.revision_kind,
     }
     actual = {
         **dict(existing),
@@ -497,6 +499,7 @@ def insert_shipments(conn: Connection, shipments: Sequence[InboundShipment]) -> 
                     reason="initial immutable shipment state",
                     source_ref=s.source_ref,
                     is_initial=True,
+                    revision_kind="PLANNING",
                 ),
             )
             inserted += 1
@@ -553,21 +556,35 @@ def record_inbound_receipt(
             )
         return int(sh["received_qty"])
 
+    # Read authoritative planning ETA/expected_qty (never overwrite from stale mutable shipment row!)
+    plan_row = conn.execute(
+        text("""
+            SELECT expected_arrival, expected_qty
+            FROM inventory.inbound_eta_revision
+            WHERE shipment_id = :sid AND revision_kind = 'PLANNING'
+            ORDER BY available_at DESC, effective_at DESC, is_initial ASC, revision_id DESC
+            LIMIT 1
+        """),
+        {"sid": shipment_id},
+    ).mappings().first()
+    plan_eta = plan_row["expected_arrival"] if plan_row is not None else sh["expected_arrival"]
+    plan_exp_qty = int(plan_row["expected_qty"]) if plan_row is not None else int(sh["expected_qty"])
+
     new_total_preview = int(conn.execute(
         text("SELECT COALESCE(SUM(received_qty), 0) FROM inventory.inbound_receipt_link WHERE shipment_id = :sid"),
         {"sid": shipment_id},
     ).scalar() or 0) + movement.quantity
-    new_status = InboundStatus.RECEIVED if new_total_preview >= int(sh["expected_qty"]) else InboundStatus.PARTIALLY_RECEIVED
+    new_status = InboundStatus.RECEIVED if new_total_preview >= plan_exp_qty else InboundStatus.PARTIALLY_RECEIVED
     actual_arr = movement.event_time if new_status == InboundStatus.RECEIVED else sh["actual_arrival"]
 
-    # Insert revision FIRST so inbound_receipt_link.eta_revision_id FK is satisfied atomically
+    # Insert revision FIRST with revision_kind='RECEIPT' so FK is satisfied and planning state stays isolated
     append_eta_revision(
         conn,
         InboundEtaRevision(
             revision_id=eta_revision_id,
             shipment_id=shipment_id,
-            expected_arrival=sh["expected_arrival"],
-            expected_qty=int(sh["expected_qty"]),
+            expected_arrival=plan_eta,
+            expected_qty=plan_exp_qty,
             received_qty=new_total_preview,
             status=new_status,
             effective_at=movement.event_time,
@@ -575,6 +592,7 @@ def record_inbound_receipt(
             reason=f"receipt linked: {movement.source_ref}",
             source_ref=movement.source_ref,
             is_initial=False,
+            revision_kind="RECEIPT",
         ),
     )
     conn.execute(
@@ -856,7 +874,7 @@ def load_inventory_evidence(
             rev_rows = conn.execute(
                 text("""
                     SELECT revision_id, shipment_id, expected_arrival, expected_qty, received_qty,
-                           status, effective_at, available_at, reason, source_ref, is_initial
+                           status, effective_at, available_at, reason, source_ref, is_initial, revision_kind
                     FROM inventory.inbound_eta_revision
                     WHERE shipment_id = ANY(:sids)
                     ORDER BY available_at, effective_at, is_initial DESC, revision_id

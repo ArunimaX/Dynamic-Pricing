@@ -43,7 +43,7 @@ from contracts.inventory import (
     StockReservation,
 )
 
-CALCULATION_VERSION = "inv-engine@1.2.0"
+CALCULATION_VERSION = "inv-engine@1.3.0"
 DEFAULT_HORIZONS_DAYS: tuple[int, ...] = (3, 7, 14)
 
 # PROVISIONAL ASSUMPTION — external business validation required (interim owner: Promothesh):
@@ -455,54 +455,66 @@ def effective_shipment_state_as_of(
     receipt_links: Sequence[InboundReceiptLink] = (),
     movements: Sequence[StockMovement] = (),
 ) -> tuple[InboundStatus, datetime, int, int] | None:
-    """Return (status, expected_arrival, expected_qty, received_qty) strictly from history.
+    """Return (status, expected_arrival, expected_qty, received_qty) strictly from authoritative history.
 
-    A2-01 receipt-level bitemporal accounting:
-    When `receipt_links` contains links for this shipment, `received_qty` is derived ONLY
-    from individually eligible linked receipt movements (netting eligible reversals), NEVER
-    from a cumulative `received_qty` cached on an ETA revision. Planning state (`expected_arrival`,
-    `expected_qty`, `CANCELLED`/`DELAYED`) still comes from the latest eligible revision.
+    BV-01 planning & receipt separation:
+    - Authoritative planning state (`expected_arrival`, `expected_qty`, `DELAYED`, `CANCELLED`,
+      confirmation status) comes ONLY from eligible `revision_kind == 'PLANNING'` revisions
+      that are NOT referenced by `receipt_links.eta_revision_id`.
+    - Receipt-generated revisions never overwrite planning ETA, expected quantity, delay,
+      or cancellation state.
+    - When `receipt_links` contains links for this shipment, `received_qty` is derived ONLY
+      from individually eligible linked receipt movements (netting eligible reversals).
+
+    BV-02 legacy quarantine:
+    - If a shipment has NO authoritative `PLANNING` revision (e.g., receipt-only legacy history),
+      return `None` so callers emit `LEGACY_SHIPMENT_NO_INITIAL_REVISION` instead of inventing
+      planning state from a receipt revision.
     """
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     if _utc(shipment.ordered_at) > bc or _utc(shipment.available_at) > kc:
         return None
     all_revs_for_shipment = [rv for rv in eta_revisions if rv.shipment_id == shipment.shipment_id]
+    receipt_rev_ids = {lk.eta_revision_id for lk in receipt_links if lk.eta_revision_id is not None}
     has_links = any(lk.shipment_id == shipment.shipment_id for lk in receipt_links)
 
     if all_revs_for_shipment:
-        eligible = [
+        planning_revs = [
             rv for rv in all_revs_for_shipment
+            if rv.revision_kind == "PLANNING" and rv.revision_id not in receipt_rev_ids
+        ]
+        # BV-02: if revisions exist but NONE are authoritative planning revisions, refuse to guess!
+        if not planning_revs:
+            return None
+        eligible_plan = [
+            rv for rv in planning_revs
             if _utc(rv.effective_at) <= bc and _utc(rv.available_at) <= kc
         ]
-        if not eligible:
+        if not eligible_plan:
             return None
-        eligible.sort(
+        eligible_plan.sort(
             key=lambda rv: (_utc(rv.available_at), _utc(rv.effective_at), not rv.is_initial, str(rv.revision_id))
         )
-        latest = eligible[-1]
+        plan = eligible_plan[-1]
         if has_links:
-            # Prefer latest non-terminal planning status (never let an out-of-order receipt revision leak qty!)
-            plan_status = latest.status
             rec_qty = _eligible_linked_received_qty(
                 shipment, receipt_links, movements, business_cutoff=bc, knowledge_cutoff=kc
             )
-            if plan_status == InboundStatus.CANCELLED:
-                eff_status = InboundStatus.CANCELLED
-            elif plan_status == InboundStatus.DELAYED:
-                eff_status = InboundStatus.DELAYED
-            elif rec_qty >= latest.expected_qty and latest.expected_qty > 0:
-                eff_status = InboundStatus.RECEIVED
-            elif rec_qty > 0:
-                eff_status = InboundStatus.PARTIALLY_RECEIVED
-            else:
-                # Fall back to initial planning status if latest eligible revision was itself a receipt revision
-                init_revs = [rv for rv in eligible if rv.is_initial]
-                if plan_status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED) and init_revs:
-                    eff_status = init_revs[-1].status
-                else:
-                    eff_status = plan_status
-            return (eff_status, _utc(latest.expected_arrival), latest.expected_qty, rec_qty)
-        return (latest.status, _utc(latest.expected_arrival), latest.expected_qty, latest.received_qty)
+        else:
+            # No receipt links present: use eligible non-negative received_qty from authoritative planning row
+            rec_qty = plan.received_qty
+
+        if plan.status == InboundStatus.CANCELLED:
+            eff_status = InboundStatus.CANCELLED
+        elif plan.status == InboundStatus.DELAYED:
+            eff_status = InboundStatus.DELAYED
+        elif rec_qty >= plan.expected_qty and plan.expected_qty > 0:
+            eff_status = InboundStatus.RECEIVED
+        elif rec_qty > 0:
+            eff_status = InboundStatus.PARTIALLY_RECEIVED
+        else:
+            eff_status = plan.status
+        return (eff_status, _utc(plan.expected_arrival), plan.expected_qty, rec_qty)
 
     # Legacy shipment without any historical revision rows:
     if shipment.received_qty > 0 or shipment.status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED):
@@ -551,6 +563,11 @@ def project_inbound_by_horizon(
             movements=movements,
         )
         if state is None:
+            receipt_rev_ids = {lk.eta_revision_id for lk in receipt_links if lk.eta_revision_id is not None}
+            planning_revs = [
+                rv for rv in all_revs
+                if rv.revision_kind == "PLANNING" and rv.revision_id not in receipt_rev_ids
+            ]
             if not all_revs and (sh.received_qty > 0 or sh.status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED)):
                 issues.append(InventoryQualityIssue(
                     code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
@@ -560,7 +577,16 @@ def project_inbound_by_horizon(
                     location_id=location_id,
                     ref=sh.source_ref,
                 ))
-            elif all_revs and not any(rv.is_initial for rv in all_revs):
+            elif all_revs and not planning_revs:
+                issues.append(InventoryQualityIssue(
+                    code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
+                    severity="WARNING",
+                    message=f"legacy shipment {sh.source_ref} has receipt revisions only (no authoritative planning revision); excluded",
+                    sku=sku,
+                    location_id=location_id,
+                    ref=sh.source_ref,
+                ))
+            elif planning_revs and not any(rv.is_initial for rv in planning_revs):
                 issues.append(InventoryQualityIssue(
                     code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
                     severity="WARNING",
