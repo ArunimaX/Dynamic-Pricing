@@ -211,11 +211,11 @@ def test_retry_dead_letter_and_admin_requeue(fresh_events_db):
             requeue_dead_letter(conn, delivery_id=c2.delivery_id, operator_id="  ", reason="fix applied")
     with pytest.raises(RequeueError, match="reason"):
         with eng.begin() as conn:
-            requeue_dead_letter(conn, delivery_id=c2.delivery_id, operator_id="ops", reason="no")
+            requeue_dead_letter(conn, delivery_id=c2.delivery_id, operator_id="ops", operator_role="EVENT_OPERATOR", reason="no")
 
     # Valid requeue -> PENDING -> SUCCEEDED
     with eng.begin() as conn:
-        assert requeue_dead_letter(conn, delivery_id=c2.delivery_id, operator_id="ops:promothesh", reason="transient resolved") is True
+        assert requeue_dead_letter(conn, delivery_id=c2.delivery_id, operator_id="ops:promothesh", operator_role="EVENT_OPERATOR", reason="transient resolved") is True
     with eng.begin() as conn:
         c3 = claim_deliveries(conn, worker_id="w2", consumer_id="c-ret")[0]
     assert process_claimed_delivery(eng, c3, lambda c, e: "eff-recovered", retry_policy=pol) == DeliveryStatus.SUCCEEDED.value
@@ -223,4 +223,4 @@ def test_retry_dead_letter_and_admin_requeue(fresh_events_db):
     # SUCCEEDED delivery must NOT be requeued
     with pytest.raises(RequeueError, match="only DEAD_LETTER"):
         with eng.begin() as conn:
-            requeue_dead_letter(conn, delivery_id=c3.delivery_id, operator_id="ops:promothesh", reason="replay attempt")
+            requeue_dead_letter(conn, delivery_id=c3.delivery_id, operator_id="ops:promothesh", operator_role="EVENT_OPERATOR", reason="replay attempt")

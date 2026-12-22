@@ -196,10 +196,10 @@ def test_f03_restart_dead_letter_predecessor_and_dup_requeue(rel_db):
     # Dead-lettered v1 still blocks v2
     with eng2.begin() as conn:
         assert claim_deliveries(conn, worker_id="w-restart", consumer_id="c-ord") == []
-        assert requeue_dead_letter(conn, delivery_id=c1[0].delivery_id, operator_id="ops", reason="fixed") is True
+        assert requeue_dead_letter(conn, delivery_id=c1[0].delivery_id, operator_id="ops", operator_role="EVENT_OPERATOR", reason="fixed") is True
         # Duplicate requeue rejected (now PENDING, not DEAD_LETTER)
         with pytest.raises(RequeueError, match="only DEAD_LETTER"):
-            requeue_dead_letter(conn, delivery_id=c1[0].delivery_id, operator_id="ops", reason="again")
+            requeue_dead_letter(conn, delivery_id=c1[0].delivery_id, operator_id="ops", operator_role="EVENT_OPERATOR", reason="again")
 
     with eng2.begin() as conn:
         c1_retry = claim_deliveries(conn, worker_id="w-restart", consumer_id="c-ord")[0]

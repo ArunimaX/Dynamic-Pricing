@@ -133,14 +133,14 @@ def requeue_dead_letter(
     delivery_id: UUID,
     operator_id: str,
     reason: str,
-    operator_role: str = "EVENT_OPERATOR",
+    operator_role: str | None = None,
 ) -> bool:
     """Controlled internal administrative requeue of a DEAD_LETTER delivery.
 
-    Requires authorized operator identity, role `EVENT_OPERATOR` (deny-by-default for
-    unknown roles), and non-trivial reason (>= 3 chars).
-    Refuses SUCCEEDED, PENDING, PROCESSING, or RETRY_WAIT deliveries.
-    Does NOT mutate the immutable event payload.
+    Fail-closed: callers MUST explicitly supply `operator_role='EVENT_OPERATOR'`.
+    Omitting the role, passing None/blank, or passing any unknown role is denied.
+    NOTE: This is a simulated internal operator context for the synthetic-data MVP;
+    production IdP/RBAC integration is deferred to Phase 7.
     """
     op = (operator_id or "").strip()
     role = (operator_role or "").strip()
@@ -149,7 +149,7 @@ def requeue_dead_letter(
         raise RequeueError("operator_id is required for administrative requeue")
     if role != "EVENT_OPERATOR":
         raise RequeueError(
-            f"operator role {role!r} is not authorized for dead-letter requeue (requires EVENT_OPERATOR)"
+            f"operator role {role!r} is not authorized for dead-letter requeue (requires explicit EVENT_OPERATOR)"
         )
     if len(rsn) < 3:
         raise RequeueError("requeue reason must be at least 3 characters")
