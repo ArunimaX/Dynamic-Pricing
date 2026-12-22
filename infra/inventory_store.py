@@ -1,10 +1,16 @@
-"""SQLAlchemy Core persistence layer for Phase 2A inventory tables.
+"""SQLAlchemy Core persistence layer for Phase 2A / 2A-A1 inventory tables.
 
-Phase 2A-R guarantees:
+Guarantees:
 - Sorted per-SKU advisory locks matching `api/repo.decide()`, `agents/competitive/store.save()`,
   and `mockworld/load.load()` so concurrent writes serialize safely without deadlocks.
-- Exact duplicate idempotency keys skip safely; **conflicting** duplicate payloads raise
-  `IdempotencyConflictError` so the entire transaction rolls back atomically.
+- Exact duplicate replays skip safely; **conflicting** replays raise `IdempotencyConflictError`
+  across ALL operations (movements, reservations, shipments, ETA revisions, receipts,
+  snapshots, and reconciliations), rolling back the entire transaction atomically.
+- `insert_shipments()` writes an immutable initial `inventory.inbound_eta_revision` (`is_initial=True`)
+  and validates creation replays against that immutable row rather than mutable summary state.
+- `record_inbound_receipt()` never treats an unlinked movement as a valid receipt replay.
+- `load_inventory_evidence()` supports strict `world_version` filtering and includes counterparty
+  transfer movements affecting `location_id` so conservation stays exact after reload.
 - Never imports `mockworld`.
 """
 import json
@@ -27,6 +33,7 @@ from contracts.inventory import (
     StockReservation,
     TransferLane,
 )
+from engines.inventory import deterministic_uuid
 
 
 class IdempotencyConflictError(RuntimeError):
@@ -151,10 +158,7 @@ def _verify_movement_matches(conn: Connection, m: StockMovement) -> None:
 
 
 def append_movements(conn: Connection, movements: Sequence[StockMovement]) -> dict[str, int]:
-    """Append movements idempotently inside the caller's transaction under per-SKU locks.
-
-    Exact duplicates skip cleanly. Conflicting duplicates raise `IdempotencyConflictError`.
-    """
+    """Append movements idempotently inside the caller's transaction under per-SKU locks."""
     lock_skus(conn, [m.sku for m in movements])
     sql = text("""
         INSERT INTO inventory.stock_movement
@@ -317,17 +321,93 @@ def transition_reservation(
         raise LookupError(f"reservation {reservation_id} not found")
 
 
-def _verify_shipment_matches(conn: Connection, s: InboundShipment) -> None:
+def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
+    """Append an immutable ETA revision idempotently; raise on conflicting payload."""
+    row = conn.execute(
+        text("""
+            INSERT INTO inventory.inbound_eta_revision
+              (revision_id, shipment_id, expected_arrival, expected_qty, received_qty,
+               status, effective_at, available_at, reason, source_ref, is_initial)
+            VALUES
+              (:revision_id, :shipment_id, :expected_arrival, :expected_qty, :received_qty,
+               :status, :effective_at, :available_at, :reason, :source_ref, :is_initial)
+            ON CONFLICT (revision_id) DO NOTHING
+            RETURNING revision_id
+        """),
+        {
+            "revision_id": rev.revision_id,
+            "shipment_id": rev.shipment_id,
+            "expected_arrival": rev.expected_arrival,
+            "expected_qty": rev.expected_qty,
+            "received_qty": rev.received_qty,
+            "status": str(rev.status),
+            "effective_at": rev.effective_at,
+            "available_at": rev.available_at,
+            "reason": rev.reason,
+            "source_ref": rev.source_ref,
+            "is_initial": rev.is_initial,
+        },
+    ).scalar()
+    if row is not None:
+        return True
     existing = conn.execute(
         text("""
-            SELECT sku, destination_location_id, origin_location_id, ordered_qty,
-                   ordered_at, available_at, source_ref, source_system, world_version, scenario_id
+            SELECT shipment_id, expected_arrival, expected_qty, received_qty,
+                   status, effective_at, available_at, reason, source_ref, is_initial
+            FROM inventory.inbound_eta_revision
+            WHERE revision_id = :rid
+        """),
+        {"rid": rev.revision_id},
+    ).mappings().one()
+    expected = {
+        "shipment_id": rev.shipment_id,
+        "expected_arrival": _utc(rev.expected_arrival),
+        "expected_qty": rev.expected_qty,
+        "received_qty": rev.received_qty,
+        "status": str(rev.status),
+        "effective_at": _utc(rev.effective_at),
+        "available_at": _utc(rev.available_at),
+        "reason": rev.reason,
+        "source_ref": rev.source_ref,
+        "is_initial": rev.is_initial,
+    }
+    actual = {
+        **dict(existing),
+        "expected_arrival": _utc(existing["expected_arrival"]),
+        "effective_at": _utc(existing["effective_at"]),
+        "available_at": _utc(existing["available_at"]),
+    }
+    if actual != expected:
+        diffs = sorted(k for k in expected if actual[k] != expected[k])
+        raise IdempotencyConflictError(
+            f"conflicting replay for eta_revision revision_id={rev.revision_id} on field(s): {diffs}"
+        )
+    return False
+
+
+def _verify_shipment_matches_initial(conn: Connection, s: InboundShipment) -> None:
+    """Validate shipment creation replay against IMMUTABLE initial revision (never mutated summary row)."""
+    sh = conn.execute(
+        text("""
+            SELECT shipment_id, sku, destination_location_id, origin_location_id, ordered_qty,
+                   ordered_at, available_at, source_ref, source_system, world_version, scenario_id,
+                   expected_qty, expected_arrival, status
             FROM inventory.inbound_shipment
             WHERE idempotency_key = :ik
         """),
         {"ik": s.idempotency_key},
     ).mappings().one()
-    expected = {
+    init_rev = conn.execute(
+        text("""
+            SELECT expected_qty, expected_arrival, status, received_qty
+            FROM inventory.inbound_eta_revision
+            WHERE shipment_id = :sid AND is_initial = true
+        """),
+        {"sid": sh["shipment_id"]},
+    ).mappings().first()
+
+    base_expected = {
+        "shipment_id": s.shipment_id,
         "sku": s.sku,
         "destination_location_id": s.destination_location_id,
         "origin_location_id": s.origin_location_id,
@@ -339,19 +419,34 @@ def _verify_shipment_matches(conn: Connection, s: InboundShipment) -> None:
         "world_version": s.world_version,
         "scenario_id": s.scenario_id,
     }
-    actual = {
-        **dict(existing),
-        "ordered_at": _utc(existing["ordered_at"]),
-        "available_at": _utc(existing["available_at"]),
+    base_actual = {
+        k: (_utc(sh[k]) if k in ("ordered_at", "available_at") else sh[k])
+        for k in base_expected
     }
-    if actual != expected:
-        diffs = sorted(k for k in expected if actual[k] != expected[k])
+    if init_rev is not None:
+        base_expected["expected_qty"] = s.expected_qty
+        base_expected["expected_arrival"] = _utc(s.expected_arrival)
+        base_expected["status"] = str(s.status)
+        base_actual["expected_qty"] = init_rev["expected_qty"]
+        base_actual["expected_arrival"] = _utc(init_rev["expected_arrival"])
+        base_actual["status"] = init_rev["status"]
+    else:
+        base_expected["expected_qty"] = s.expected_qty
+        base_expected["expected_arrival"] = _utc(s.expected_arrival)
+        base_expected["status"] = str(s.status)
+        base_actual["expected_qty"] = sh["expected_qty"]
+        base_actual["expected_arrival"] = _utc(sh["expected_arrival"])
+        base_actual["status"] = sh["status"]
+
+    if base_actual != base_expected:
+        diffs = sorted(k for k in base_expected if base_actual[k] != base_expected[k])
         raise IdempotencyConflictError(
             f"conflicting replay for shipment idempotency_key={s.idempotency_key!r} on field(s): {diffs}"
         )
 
 
 def insert_shipments(conn: Connection, shipments: Sequence[InboundShipment]) -> dict[str, int]:
+    """Insert shipments along with their immutable initial ETA revision (`is_initial=True`)."""
     lock_skus(conn, [s.sku for s in shipments])
     sql = text("""
         INSERT INTO inventory.inbound_shipment
@@ -387,36 +482,27 @@ def insert_shipments(conn: Connection, shipments: Sequence[InboundShipment]) -> 
             "scenario_id": s.scenario_id,
         }).scalar()
         if row is not None:
+            append_eta_revision(
+                conn,
+                InboundEtaRevision(
+                    revision_id=deterministic_uuid("etarev-init", s.shipment_id, s.idempotency_key),
+                    shipment_id=s.shipment_id,
+                    expected_arrival=s.expected_arrival,
+                    expected_qty=s.expected_qty,
+                    received_qty=s.received_qty,
+                    status=s.status,
+                    effective_at=s.ordered_at,
+                    available_at=s.available_at,
+                    reason="initial immutable shipment state",
+                    source_ref=s.source_ref,
+                    is_initial=True,
+                ),
+            )
             inserted += 1
         else:
-            _verify_shipment_matches(conn, s)
+            _verify_shipment_matches_initial(conn, s)
             skipped += 1
     return {"inserted": inserted, "skipped": skipped}
-
-
-def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> None:
-    conn.execute(
-        text("""
-            INSERT INTO inventory.inbound_eta_revision
-              (revision_id, shipment_id, expected_arrival, expected_qty, received_qty,
-               status, effective_at, available_at, reason, source_ref)
-            VALUES
-              (:revision_id, :shipment_id, :expected_arrival, :expected_qty, :received_qty,
-               :status, :effective_at, :available_at, :reason, :source_ref)
-        """),
-        {
-            "revision_id": rev.revision_id,
-            "shipment_id": rev.shipment_id,
-            "expected_arrival": rev.expected_arrival,
-            "expected_qty": rev.expected_qty,
-            "received_qty": rev.received_qty,
-            "status": str(rev.status),
-            "effective_at": rev.effective_at,
-            "available_at": rev.available_at,
-            "reason": rev.reason,
-            "source_ref": rev.source_ref,
-        },
-    )
 
 
 def record_inbound_receipt(
@@ -427,7 +513,11 @@ def record_inbound_receipt(
     eta_revision_id: UUID,
 ) -> int:
     """Atomically append receipt movement, link it to shipment (no double-count),
-    update shipment received_qty/status, and append a point-in-time ETA revision."""
+    update shipment received_qty/status, and append a point-in-time ETA revision.
+
+    An existing stock movement without a matching `inbound_receipt_link` raises
+    `IdempotencyConflictError` instead of being treated as a valid replay.
+    """
     lock_skus(conn, [movement.sku])
     sh = conn.execute(
         text("SELECT * FROM inventory.inbound_shipment WHERE shipment_id = :id FOR UPDATE"),
@@ -438,19 +528,23 @@ def record_inbound_receipt(
 
     res = append_movements(conn, [movement])
     if res["inserted"] == 0:
-        # Verify the existing receipt link points to the same shipment_id
-        linked_sid = conn.execute(
+        link = conn.execute(
             text("""
-                SELECT l.shipment_id
+                SELECT l.shipment_id, l.movement_id, l.received_qty
                 FROM inventory.inbound_receipt_link l
                 JOIN inventory.stock_movement m ON m.movement_id = l.movement_id
                 WHERE m.idempotency_key = :ik
             """),
             {"ik": movement.idempotency_key},
-        ).scalar()
-        if linked_sid is not None and linked_sid != shipment_id:
+        ).mappings().first()
+        if link is None:
             raise IdempotencyConflictError(
-                f"receipt movement {movement.idempotency_key!r} already linked to shipment {linked_sid}, not {shipment_id}"
+                f"movement {movement.idempotency_key!r} already exists without a valid inbound_receipt_link"
+            )
+        if link["shipment_id"] != shipment_id or int(link["received_qty"]) != movement.quantity:
+            raise IdempotencyConflictError(
+                f"receipt movement {movement.idempotency_key!r} conflicts with existing link "
+                f"(shipment={link['shipment_id']}, qty={link['received_qty']})"
             )
         return int(sh["received_qty"])
 
@@ -489,16 +583,16 @@ def record_inbound_receipt(
             available_at=movement.available_at,
             reason=f"receipt linked: {movement.source_ref}",
             source_ref=movement.source_ref,
+            is_initial=False,
         ),
     )
     return new_total
 
 
 def persist_snapshot(conn: Connection, snap: InventorySnapshot) -> bool:
-    """Persist an immutable snapshot idempotently. Returns True if newly inserted.
-
-    Verifies core numeric/status fields match on conflict so silent drift is impossible.
-    """
+    """Persist an immutable snapshot idempotently; verify ALL canonical fields on conflict."""
+    issues_json = json.dumps([i.model_dump(mode="json") for i in snap.quality_issues], sort_keys=True)
+    inbound_json = json.dumps(snap.confirmed_inbound_by_horizon, sort_keys=True)
     row = conn.execute(
         text("""
             INSERT INTO inventory.snapshot
@@ -534,9 +628,9 @@ def persist_snapshot(conn: Connection, snap: InventorySnapshot) -> bool:
             "raw_atp": snap.raw_atp,
             "usable_atp": snap.usable_atp,
             "commercially_available": snap.commercially_available,
-            "inbound": json.dumps(snap.confirmed_inbound_by_horizon, sort_keys=True),
+            "inbound": inbound_json,
             "dq_status": str(snap.data_quality_status),
-            "issues": json.dumps([i.model_dump(mode="json") for i in snap.quality_issues], sort_keys=True),
+            "issues": issues_json,
             "fp": snap.evidence_fingerprint,
             "calc_ver": snap.calculation_version,
             "source_system": snap.source_system,
@@ -547,8 +641,10 @@ def persist_snapshot(conn: Connection, snap: InventorySnapshot) -> bool:
         return True
     existing = conn.execute(
         text("""
-            SELECT physical_stock, reserved_stock, unavailable_stock, safety_stock,
-                   raw_atp, usable_atp, commercially_available, data_quality_status
+            SELECT snapshot_id, physical_stock, reserved_stock, unavailable_stock, safety_stock,
+                   in_transit_out_qty, in_transit_in_qty, raw_atp, usable_atp, commercially_available,
+                   confirmed_inbound_by_horizon, data_quality_status, quality_issues,
+                   source_system, world_version, calculation_version, evidence_fingerprint
             FROM inventory.snapshot
             WHERE sku = :sku AND location_id = :loc AND scenario_id = :sc
               AND business_cutoff = :bc AND knowledge_cutoff = :kc
@@ -561,23 +657,35 @@ def persist_snapshot(conn: Connection, snap: InventorySnapshot) -> bool:
         },
     ).mappings().one()
     expected = {
+        "snapshot_id": snap.snapshot_id,
         "physical_stock": snap.physical_stock,
         "reserved_stock": snap.reserved_stock,
         "unavailable_stock": snap.unavailable_stock,
         "safety_stock": snap.safety_stock,
+        "in_transit_out_qty": snap.in_transit_out_qty,
+        "in_transit_in_qty": snap.in_transit_in_qty,
         "raw_atp": snap.raw_atp,
         "usable_atp": snap.usable_atp,
         "commercially_available": snap.commercially_available,
+        "confirmed_inbound_by_horizon": json.loads(inbound_json),
         "data_quality_status": str(snap.data_quality_status),
+        "quality_issues": json.loads(issues_json),
+        "source_system": snap.source_system,
+        "world_version": snap.world_version,
+        "calculation_version": snap.calculation_version,
+        "evidence_fingerprint": snap.evidence_fingerprint,
     }
-    if dict(existing) != expected:
+    actual = dict(existing)
+    if actual != expected:
+        diffs = sorted(k for k in expected if actual[k] != expected[k])
         raise IdempotencyConflictError(
-            f"conflicting snapshot values for fingerprint={snap.evidence_fingerprint!r}"
+            f"conflicting snapshot values for fingerprint={snap.evidence_fingerprint!r} on field(s): {diffs}"
         )
     return False
 
 
 def persist_reconciliations(conn: Connection, rows: Sequence[InventoryReconciliationResult]) -> dict[str, int]:
+    """Persist reconciliations idempotently; raise `IdempotencyConflictError` on conflicting replay."""
     sql = text("""
         INSERT INTO inventory.reconciliation
           (reconciliation_id, sku, location_id, scenario_id, business_date, knowledge_cutoff,
@@ -609,6 +717,35 @@ def persist_reconciliations(conn: Connection, rows: Sequence[InventoryReconcilia
         if out is not None:
             inserted += 1
         else:
+            existing = conn.execute(
+                text("""
+                    SELECT reconciliation_id, expected_stock, observed_stock, difference,
+                           status, reason, world_version
+                    FROM inventory.reconciliation
+                    WHERE sku = :sku AND location_id = :loc AND scenario_id = :sc
+                      AND business_date = :bd AND knowledge_cutoff = :kc
+                      AND evidence_fingerprint = :fp
+                """),
+                {
+                    "sku": r.sku, "loc": r.location_id, "sc": r.scenario_id,
+                    "bd": r.business_date, "kc": r.knowledge_cutoff, "fp": r.evidence_fingerprint,
+                },
+            ).mappings().one()
+            expected = {
+                "reconciliation_id": r.reconciliation_id,
+                "expected_stock": r.expected_stock,
+                "observed_stock": r.observed_stock,
+                "difference": r.difference,
+                "status": str(r.status),
+                "reason": r.reason,
+                "world_version": r.world_version,
+            }
+            actual = dict(existing)
+            if actual != expected:
+                diffs = sorted(k for k in expected if actual[k] != expected[k])
+                raise IdempotencyConflictError(
+                    f"conflicting reconciliation replay for fingerprint={r.evidence_fingerprint!r} on field(s): {diffs}"
+                )
             skipped += 1
     return {"inserted": inserted, "skipped": skipped}
 
@@ -619,24 +756,63 @@ def load_inventory_evidence(
     scenario_id: str,
     sku: str,
     location_id: str | None = None,
+    world_version: str | None = None,
 ) -> dict[str, list[Any]]:
-    """Read typed inventory contracts from PostgreSQL for future agents (no mockworld import)."""
+    """Read typed inventory contracts from PostgreSQL for future agents (no mockworld import).
+
+    When `location_id` is supplied, also includes counterparty transfer movements (+ reversals)
+    for transfers touching `location_id` within the same `(scenario_id, sku, world_version)` so
+    transfer conservation and snapshot fingerprints are identical after DB reload.
+    """
     with engine.connect() as conn:
-        loc_filter = "AND location_id = :loc" if location_id else ""
+        wv_filter = "AND world_version = :wv" if world_version is not None else ""
+        wv_filter_m = "AND m.world_version = :wv" if world_version is not None else ""
         params: dict[str, Any] = {"sc": scenario_id, "sku": sku}
+        if world_version is not None:
+            params["wv"] = world_version
         if location_id:
             params["loc"] = location_id
-        mv_rows = conn.execute(
-            text(f"""
-                SELECT movement_id, idempotency_key, sku, location_id, business_date, event_time,
-                       available_at, movement_type, quantity, source_ref, evidence_origin,
-                       transfer_ref, reverses_movement_id, note, source_system, world_version, scenario_id
-                FROM inventory.stock_movement
-                WHERE scenario_id = :sc AND sku = :sku {loc_filter}
-                ORDER BY event_time, movement_id
-            """),
-            params,
-        ).mappings().all()
+
+        if location_id:
+            mv_rows = conn.execute(
+                text(f"""
+                    WITH loc_refs AS (
+                        SELECT DISTINCT COALESCE(m.transfer_ref, o.transfer_ref) AS tref
+                        FROM inventory.stock_movement m
+                        LEFT JOIN inventory.stock_movement o ON o.movement_id = m.reverses_movement_id
+                        WHERE m.scenario_id = :sc AND m.sku = :sku {wv_filter_m}
+                          AND m.location_id = :loc
+                          AND COALESCE(m.transfer_ref, o.transfer_ref) IS NOT NULL
+                    )
+                    SELECT m.movement_id, m.idempotency_key, m.sku, m.location_id, m.business_date,
+                           m.event_time, m.available_at, m.movement_type, m.quantity, m.source_ref,
+                           m.evidence_origin, m.transfer_ref, m.reverses_movement_id, m.note,
+                           m.source_system, m.world_version, m.scenario_id
+                    FROM inventory.stock_movement m
+                    LEFT JOIN inventory.stock_movement o ON o.movement_id = m.reverses_movement_id
+                    WHERE m.scenario_id = :sc AND m.sku = :sku {wv_filter_m}
+                      AND (
+                          m.location_id = :loc
+                          OR COALESCE(m.transfer_ref, o.transfer_ref) IN (SELECT tref FROM loc_refs)
+                      )
+                    ORDER BY m.event_time, m.idempotency_key
+                """),
+                params,
+            ).mappings().all()
+        else:
+            mv_rows = conn.execute(
+                text(f"""
+                    SELECT movement_id, idempotency_key, sku, location_id, business_date, event_time,
+                           available_at, movement_type, quantity, source_ref, evidence_origin,
+                           transfer_ref, reverses_movement_id, note, source_system, world_version, scenario_id
+                    FROM inventory.stock_movement
+                    WHERE scenario_id = :sc AND sku = :sku {wv_filter}
+                    ORDER BY event_time, idempotency_key
+                """),
+                params,
+            ).mappings().all()
+
+        loc_filter = "AND location_id = :loc" if location_id else ""
         res_rows = conn.execute(
             text(f"""
                 SELECT reservation_id, idempotency_key, sku, location_id, quantity, created_at,
@@ -644,11 +820,12 @@ def load_inventory_evidence(
                        consumed_available_at, purpose, source_ref, status, source_system,
                        world_version, scenario_id
                 FROM inventory.reservation
-                WHERE scenario_id = :sc AND sku = :sku {loc_filter}
-                ORDER BY created_at, reservation_id
+                WHERE scenario_id = :sc AND sku = :sku {wv_filter} {loc_filter}
+                ORDER BY created_at, idempotency_key
             """),
             params,
         ).mappings().all()
+
         dest_filter = "AND destination_location_id = :loc" if location_id else ""
         sh_rows = conn.execute(
             text(f"""
@@ -657,8 +834,8 @@ def load_inventory_evidence(
                        actual_arrival, available_at, status, source_ref, source_system,
                        world_version, scenario_id
                 FROM inventory.inbound_shipment
-                WHERE scenario_id = :sc AND sku = :sku {dest_filter}
-                ORDER BY ordered_at, shipment_id
+                WHERE scenario_id = :sc AND sku = :sku {wv_filter} {dest_filter}
+                ORDER BY ordered_at, idempotency_key
             """),
             params,
         ).mappings().all()
@@ -668,10 +845,10 @@ def load_inventory_evidence(
             rev_rows = conn.execute(
                 text("""
                     SELECT revision_id, shipment_id, expected_arrival, expected_qty, received_qty,
-                           status, effective_at, available_at, reason, source_ref
+                           status, effective_at, available_at, reason, source_ref, is_initial
                     FROM inventory.inbound_eta_revision
                     WHERE shipment_id = ANY(:sids)
-                    ORDER BY available_at, effective_at, revision_id
+                    ORDER BY available_at, effective_at, is_initial DESC, revision_id
                 """),
                 {"sids": sh_ids},
             ).mappings().all()

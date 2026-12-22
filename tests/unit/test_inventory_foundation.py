@@ -276,6 +276,7 @@ def test_atp_overcommitment_and_negative_inventory():
             _mk_mv("o", MovementType.OPENING_BALANCE, 5, scenario="neg"),
             _mk_mv("s", MovementType.SALE, -10, T0 + timedelta(hours=2), scenario="neg"),
         ],
+        world_version="w-test",
     )
     assert snap.physical_stock == -5
     assert snap.data_quality_status == DataQualityStatus.RECONCILIATION_ERROR
@@ -315,6 +316,19 @@ def test_reservation_pit_expiry_release_consumption():
 
 def test_inbound_eta_revisions_delayed_partial_cancelled_and_pit():
     sh = _mk_sh("po1", 100, 100, BC + timedelta(days=2), InboundStatus.CONFIRMED)
+    rev_po1_init = InboundEtaRevision(
+        revision_id=deterministic_uuid("rev", "po1-init"),
+        shipment_id=sh.shipment_id,
+        expected_arrival=BC + timedelta(days=2),
+        expected_qty=100,
+        received_qty=0,
+        status=InboundStatus.CONFIRMED,
+        effective_at=sh.ordered_at,
+        available_at=sh.available_at,
+        reason="initial confirmed state",
+        source_ref="po:po1",
+        is_initial=True,
+    )
     rev_delay = InboundEtaRevision(
         revision_id=deterministic_uuid("rev", "po1-delay"),
         shipment_id=sh.shipment_id,
@@ -329,11 +343,24 @@ def test_inbound_eta_revisions_delayed_partial_cancelled_and_pit():
     )
     sh_cancel = _mk_sh("po-can", 50, 50, BC + timedelta(days=1), InboundStatus.CANCELLED)
     sh_partial = _mk_sh("po-part", 60, 60, BC + timedelta(days=2), InboundStatus.PARTIALLY_RECEIVED, received=25)
+    rev_part_init = InboundEtaRevision(
+        revision_id=deterministic_uuid("rev", "po-part-init"),
+        shipment_id=sh_partial.shipment_id,
+        expected_arrival=BC + timedelta(days=2),
+        expected_qty=60,
+        received_qty=25,
+        status=InboundStatus.PARTIALLY_RECEIVED,
+        effective_at=sh_partial.ordered_at,
+        available_at=sh_partial.available_at,
+        reason="partial receipt baseline",
+        source_ref="po:po-part",
+        is_initial=True,
+    )
     sh_future_order = _mk_sh("po-fut", 40, 40, BC + timedelta(days=1), InboundStatus.CONFIRMED, ordered_at=BC + timedelta(hours=1))
 
     # At knowledge_cutoff = BC, delay notice is NOT known yet -> po1 (100) + po-part remaining (35) = 135
     h_early, _ = project_inbound_by_horizon(
-        [sh, sh_cancel, sh_partial, sh_future_order], [rev_delay],
+        [sh, sh_cancel, sh_partial, sh_future_order], [rev_po1_init, rev_part_init, rev_delay],
         sku="OIL-001", location_id="ST-N01", scenario_id="test",
         business_cutoff=BC, knowledge_cutoff=BC,
     )
@@ -341,7 +368,7 @@ def test_inbound_eta_revisions_delayed_partial_cancelled_and_pit():
 
     # At knowledge_cutoff = BC + 4h, delay IS known -> po1 excluded, only po-part remaining (35)
     h_late, issues = project_inbound_by_horizon(
-        [sh, sh_cancel, sh_partial, sh_future_order], [rev_delay],
+        [sh, sh_cancel, sh_partial, sh_future_order], [rev_po1_init, rev_part_init, rev_delay],
         sku="OIL-001", location_id="ST-N01", scenario_id="test",
         business_cutoff=BC, knowledge_cutoff=BC + timedelta(hours=4),
     )
@@ -377,11 +404,13 @@ def test_pit_no_future_leakage_and_scoped_fingerprint_independence():
         sku="OIL-001", location_id="ST-N01", scenario_id="test",
         business_cutoff=BC, knowledge_cutoff=BC,
         movements=[m_base, m_future_ev, m_late_know],
+        world_version="w-test",
     )
     s2 = build_snapshot(
         sku="OIL-001", location_id="ST-N01", scenario_id="test",
         business_cutoff=BC, knowledge_cutoff=BC,
         movements=[m_other_sku, m_late_know, m_base, m_future_ev],  # reordered + unrelated SKU
+        world_version="w-test",
     )
     assert s1.physical_stock == 100
     assert s1.evidence_fingerprint == s2.evidence_fingerprint
@@ -392,6 +421,7 @@ def test_pit_no_future_leakage_and_scoped_fingerprint_independence():
         sku="OIL-001", location_id="ST-N01", scenario_id="test",
         business_cutoff=BC, knowledge_cutoff=BC + timedelta(hours=2),
         movements=[m_base, m_future_ev, m_late_know],
+        world_version="w-test",
     )
     assert s3.physical_stock == 125
     assert s3.evidence_fingerprint != s1.evidence_fingerprint
@@ -415,6 +445,7 @@ def test_all_ten_inventory_scenarios_and_inv_s5_exact_fixture():
             eta_revisions=p.eta_revisions,
             unavailable_stock=p.unavailable_stock,
             safety_stock=p.safety_stock,
+            world_version="inv-pack-v1.0.0",
         )
         exp = p.expected
         if "physical_stock" in exp:
@@ -454,6 +485,7 @@ def test_all_ten_inventory_scenarios_and_inv_s5_exact_fixture():
                 sku=p.sku, location_id="ST-N01", scenario_id=sid,
                 business_cutoff=p.business_cutoff, knowledge_cutoff=p.knowledge_cutoff,
                 movements=p.movements,
+                world_version="inv-pack-v1.0.0",
             )
             assert snap.physical_stock == 150
             assert dest_snap.physical_stock == 30

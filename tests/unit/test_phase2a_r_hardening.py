@@ -140,9 +140,9 @@ def test_five_step_transfer_conservation_and_edge_cases():
     ]
     def check(step_mvs, exp_o, exp_d, exp_it):
         s_o = build_snapshot(sku="OIL-001", location_id="WH-CENT01", scenario_id="r",
-                             business_cutoff=BC, knowledge_cutoff=BC, movements=step_mvs)
+                             business_cutoff=BC, knowledge_cutoff=BC, movements=step_mvs, world_version="w1")
         s_d = build_snapshot(sku="OIL-001", location_id="ST-N01", scenario_id="r",
-                             business_cutoff=BC, knowledge_cutoff=BC, movements=step_mvs)
+                             business_cutoff=BC, knowledge_cutoff=BC, movements=step_mvs, world_version="w1")
         tb = compute_transfer_conservation(step_mvs, sku="OIL-001", scenario_id="r",
                                            business_cutoff=BC, knowledge_cutoff=BC)
         it = sum(x.in_transit_qty for x in tb)
@@ -194,12 +194,14 @@ def test_pit_receipt_dec10_known_dec12_excluded_on_dec11():
         business_cutoff=datetime(2026, 12, 11, 23, 59, tzinfo=UTC),
         knowledge_cutoff=datetime(2026, 12, 11, 23, 59, tzinfo=UTC),
         movements=[m_open, m_late],
+        world_version="w1",
     )
     snap_dec12 = build_snapshot(
         sku="OIL-001", location_id="ST-N01", scenario_id="r",
         business_cutoff=datetime(2026, 12, 11, 23, 59, tzinfo=UTC),
         knowledge_cutoff=datetime(2026, 12, 12, 9, 0, tzinfo=UTC),
         movements=[m_open, m_late],
+        world_version="w1",
     )
     assert snap_dec11.physical_stock == 50
     assert snap_dec12.physical_stock == 150
@@ -213,6 +215,7 @@ def test_pit_receipt_dec10_known_dec12_excluded_on_dec11():
         sku="OIL-001", location_id="ST-N01", scenario_id="r",
         business_cutoff=BC, knowledge_cutoff=BC,
         movements=[m_open, m_sale], reservations=[r_con],
+        world_version="w1",
     )
     assert snap_no_dbl.physical_stock == 40
     assert snap_no_dbl.reserved_stock == 0
@@ -247,6 +250,7 @@ def test_baseline_closing_balance_identity_and_validation_edge_cases():
     snap_n = build_snapshot(
         sku="OIL-001", location_id="ST-N01", scenario_id="r",
         business_cutoff=naive_dt, knowledge_cutoff=naive_dt, movements=[],
+        world_version="w1",
     )
     assert snap_n.business_cutoff.tzinfo is not None
 
@@ -284,10 +288,22 @@ def test_baseline_closing_balance_identity_and_validation_edge_cases():
 
     # Inbound RECEIVED / zero remaining / unrelated SKU branches
     sh_rcv = _sh("rcv", 50, 50, BC + timedelta(days=1), InboundStatus.RECEIVED, received=50, actual=T0)
+    rev_rcv = InboundEtaRevision(
+        revision_id=deterministic_uuid("rev", "rcv-init"),
+        shipment_id=sh_rcv.shipment_id,
+        expected_arrival=BC + timedelta(days=1),
+        expected_qty=50,
+        received_qty=50,
+        status=InboundStatus.RECEIVED,
+        effective_at=sh_rcv.ordered_at,
+        available_at=sh_rcv.available_at,
+        source_ref="po:rcv",
+        is_initial=True,
+    )
     sh_zero = _sh("zr", 50, 0, BC + timedelta(days=1), InboundStatus.CONFIRMED, received=0)
     sh_other = _sh("oth", 50, 50, BC + timedelta(days=1), InboundStatus.CONFIRMED, sku="SNK-004")
     h, iss = project_inbound_by_horizon(
-        [sh_rcv, sh_zero, sh_other], [],
+        [sh_rcv, sh_zero, sh_other], [rev_rcv],
         sku="OIL-001", location_id="ST-N01", scenario_id="r",
         business_cutoff=BC, knowledge_cutoff=BC,
     )

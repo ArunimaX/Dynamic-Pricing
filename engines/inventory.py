@@ -1,7 +1,21 @@
-"""Pure deterministic inventory accounting engine (Phase 2A).
+"""Pure deterministic inventory accounting engine (Phase 2A / 2A-A1).
 
 Zero database, network, LLM, or mockworld imports. All quantities are integers
 (unit-based catalogue); monetary arithmetic uses exact `Decimal`.
+
+Phase 2A-A1 invariants (`inv-engine@1.1.0`):
+- Shared canonical evidence projection between snapshot calculation and fingerprinting,
+  including counterparty transfer movements & reversals affecting the requested location.
+- Strict `world_version` and `scenario_id` isolation across all accounting functions.
+- Chronological transfer prefix conservation detecting intermediate negative deficits even
+  when the final balance equals zero (deterministic simultaneous-timestamp ordering).
+- Bitemporal shipment reconstruction from append-only `InboundEtaRevision` records only
+  (never falling back to a mutable later-state shipment summary row).
+- Point-in-time reservation evidence normalization so future/late-reported releases or
+  consumptions cannot leak into historical snapshot fingerprints.
+- Conservative confirmed inbound eligibility (`ASSUMPTION — pending business validation by Jayati`):
+  only `CONFIRMED`, `IN_TRANSIT`, and `PARTIALLY_RECEIVED` qualify as confirmed supply;
+  `ORDERED`, `DELAYED`, `CANCELLED`, and `RECEIVED` are excluded.
 """
 import hashlib
 import json
@@ -27,8 +41,16 @@ from contracts.inventory import (
     StockReservation,
 )
 
-CALCULATION_VERSION = "inv-engine@1.0.0"
+CALCULATION_VERSION = "inv-engine@1.1.0"
 DEFAULT_HORIZONS_DAYS: tuple[int, ...] = (3, 7, 14)
+
+# ASSUMPTION — pending business validation by Jayati:
+# Only formally confirmed/in-transit/partially-received shipments count as confirmed future supply.
+CONFIRMED_INBOUND_STATUSES: frozenset[InboundStatus] = frozenset({
+    InboundStatus.CONFIRMED,
+    InboundStatus.IN_TRANSIT,
+    InboundStatus.PARTIALLY_RECEIVED,
+})
 
 
 def _utc(dt: datetime) -> datetime:
@@ -40,6 +62,15 @@ def _utc(dt: datetime) -> datetime:
 def _canonical_sha256(payload: Mapping[str, Any]) -> str:
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _require_world_version(world_version: str | None) -> str:
+    wv = (world_version or "").strip()
+    if not wv or wv.lower() == "unknown":
+        raise ValueError(
+            "explicit non-empty world_version (not 'unknown') is required for operational snapshot calculations"
+        )
+    return wv
 
 
 def deterministic_uuid(*parts: object) -> UUID:
@@ -94,6 +125,9 @@ class TransferBalance:
     received_qty: int
     in_transit_qty: int
     conserved: bool
+    min_in_transit_qty: int = 0
+    violation_time: datetime | None = None
+    world_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +151,7 @@ def filter_movements_as_of(
     scenario_id: str,
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
+    world_version: str | None = None,
 ) -> tuple[StockMovement, ...]:
     """Return movements strictly known and effective at the cutoffs, deterministically ordered."""
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
@@ -125,15 +160,56 @@ def filter_movements_as_of(
         if m.sku == sku
         and m.location_id == location_id
         and m.scenario_id == scenario_id
+        and (world_version is None or m.world_version == world_version)
         and _utc(m.event_time) <= bc
         and _utc(m.available_at) <= kc
     ]
-    selected.sort(key=lambda m: (_utc(m.event_time), str(m.movement_id)))
+    selected.sort(key=lambda m: (_utc(m.event_time), m.idempotency_key))
     return tuple(selected)
 
 
+def _select_counterparty_transfer_movements(
+    movements: Sequence[StockMovement],
+    *,
+    sku: str,
+    location_id: str,
+    scenario_id: str,
+    world_version: str,
+    business_cutoff: datetime,
+    knowledge_cutoff: datetime,
+) -> tuple[StockMovement, ...]:
+    """Return all eligible movements across all locations belonging to transfers that affect `location_id`."""
+    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
+    eligible = [
+        m for m in movements
+        if m.sku == sku
+        and m.scenario_id == scenario_id
+        and m.world_version == world_version
+        and _utc(m.event_time) <= bc
+        and _utc(m.available_at) <= kc
+    ]
+    by_id = {m.movement_id: m for m in eligible}
+
+    def _effective_ref(m: StockMovement) -> str | None:
+        if m.transfer_ref:
+            return m.transfer_ref
+        if m.movement_type == MovementType.REVERSAL and m.reverses_movement_id in by_id:
+            return by_id[m.reverses_movement_id].transfer_ref
+        return None
+
+    affecting_refs = {
+        ref for m in eligible
+        if m.location_id == location_id and (ref := _effective_ref(m)) is not None
+    }
+    if not affecting_refs:
+        return ()
+    scoped = [m for m in eligible if _effective_ref(m) in affecting_refs]
+    scoped.sort(key=lambda m: (_utc(m.event_time), m.idempotency_key))
+    return tuple(scoped)
+
+
 def compute_closing_stock(movements: Sequence[StockMovement]) -> LedgerBreakdown:
-    """Apply the exact inventory accounting identity with duplicate-reversal protection."""
+    """Apply the exact inventory accounting identity with duplicate-reversal and scope guards."""
     seen_ids: set[UUID] = set()
     seen_idem: set[str] = set()
     reversed_targets: set[UUID] = set()
@@ -226,6 +302,59 @@ def compute_closing_stock(movements: Sequence[StockMovement]) -> LedgerBreakdown
     )
 
 
+def _reservation_effective_state(
+    r: StockReservation,
+    business_cutoff: datetime,
+    knowledge_cutoff: datetime,
+) -> tuple[str, dict[str, Any]] | None:
+    """Normalize a single reservation strictly as of (business_cutoff, knowledge_cutoff)."""
+    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
+    if _utc(r.created_at) > bc or _utc(r.available_at) > kc:
+        return None
+    released_eligible = (
+        r.released_at is not None
+        and r.released_available_at is not None
+        and _utc(r.released_at) <= bc
+        and _utc(r.released_available_at) <= kc
+    )
+    consumed_eligible = (
+        r.consumed_at is not None
+        and r.consumed_available_at is not None
+        and _utc(r.consumed_at) <= bc
+        and _utc(r.consumed_available_at) <= kc
+    )
+    expired_eligible = r.expires_at is not None and _utc(r.expires_at) <= bc
+
+    if released_eligible:
+        eff_status = "RELEASED"
+    elif consumed_eligible:
+        eff_status = "CONSUMED"
+    elif expired_eligible:
+        eff_status = "EXPIRED"
+    else:
+        eff_status = "ACTIVE"
+
+    norm = {
+        "idempotency_key": r.idempotency_key,
+        "quantity": r.quantity,
+        "created_at": _utc(r.created_at).isoformat(),
+        "available_at": _utc(r.available_at).isoformat(),
+        "expires_at": _utc(r.expires_at).isoformat() if r.expires_at else None,
+        "released_at": _utc(r.released_at).isoformat() if released_eligible and r.released_at else None,
+        "released_available_at": (
+            _utc(r.released_available_at).isoformat() if released_eligible and r.released_available_at else None
+        ),
+        "consumed_at": _utc(r.consumed_at).isoformat() if consumed_eligible and r.consumed_at else None,
+        "consumed_available_at": (
+            _utc(r.consumed_available_at).isoformat() if consumed_eligible and r.consumed_available_at else None
+        ),
+        "effective_status": eff_status,
+        "purpose": r.purpose,
+        "world_version": r.world_version,
+    }
+    return eff_status, norm
+
+
 def active_reserved_qty(
     reservations: Sequence[StockReservation],
     *,
@@ -234,31 +363,18 @@ def active_reserved_qty(
     scenario_id: str,
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
+    world_version: str | None = None,
 ) -> tuple[int, tuple[StockReservation, ...]]:
     """Sum active reservations strictly as of (business_cutoff, knowledge_cutoff)."""
-    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     relevant: list[StockReservation] = []
     total = 0
-    for r in sorted(reservations, key=lambda x: (_utc(x.created_at), str(x.reservation_id))):
+    for r in sorted(reservations, key=lambda x: (_utc(x.created_at), x.idempotency_key)):
         if r.sku != sku or r.location_id != location_id or r.scenario_id != scenario_id:
             continue
-        if _utc(r.created_at) > bc or _utc(r.available_at) > kc:
+        if world_version is not None and r.world_version != world_version:
             continue
-        if r.expires_at is not None and _utc(r.expires_at) <= bc:
-            continue
-        if (
-            r.released_at is not None
-            and r.released_available_at is not None
-            and _utc(r.released_at) <= bc
-            and _utc(r.released_available_at) <= kc
-        ):
-            continue
-        if (
-            r.consumed_at is not None
-            and r.consumed_available_at is not None
-            and _utc(r.consumed_at) <= bc
-            and _utc(r.consumed_available_at) <= kc
-        ):
+        st = _reservation_effective_state(r, business_cutoff, knowledge_cutoff)
+        if st is None or st[0] != "ACTIVE":
             continue
         relevant.append(r)
         total += r.quantity
@@ -302,21 +418,32 @@ def effective_shipment_state_as_of(
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
 ) -> tuple[InboundStatus, datetime, int, int] | None:
-    """Return (status, expected_arrival, expected_qty, received_qty) known at cutoffs."""
+    """Return (status, expected_arrival, expected_qty, received_qty) strictly from history.
+
+    When ANY `InboundEtaRevision` exists for this shipment, NEVER fall back to the mutable
+    shipment summary row — only revisions eligible at `(business_cutoff, knowledge_cutoff)` apply.
+    For legacy shipments with zero revisions, fall back conservatively only if unreceived.
+    """
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     if _utc(shipment.ordered_at) > bc or _utc(shipment.available_at) > kc:
         return None
-    revs = [
-        rv for rv in eta_revisions
-        if rv.shipment_id == shipment.shipment_id
-        and _utc(rv.effective_at) <= bc
-        and _utc(rv.available_at) <= kc
-    ]
-    if revs:
-        revs.sort(key=lambda rv: (_utc(rv.available_at), _utc(rv.effective_at), str(rv.revision_id)))
-        latest = revs[-1]
+    all_revs_for_shipment = [rv for rv in eta_revisions if rv.shipment_id == shipment.shipment_id]
+    if all_revs_for_shipment:
+        eligible = [
+            rv for rv in all_revs_for_shipment
+            if _utc(rv.effective_at) <= bc and _utc(rv.available_at) <= kc
+        ]
+        if not eligible:
+            return None
+        eligible.sort(key=lambda rv: (_utc(rv.available_at), _utc(rv.effective_at), rv.is_initial is False, str(rv.revision_id)))
+        latest = eligible[-1]
         return (latest.status, _utc(latest.expected_arrival), latest.expected_qty, latest.received_qty)
-    return (shipment.status, _utc(shipment.expected_arrival), shipment.expected_qty, shipment.received_qty)
+
+    # Legacy shipment without any historical revision rows:
+    # never leak mutable received/partial state backwards.
+    if shipment.received_qty > 0 or shipment.status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED):
+        return None
+    return (shipment.status, _utc(shipment.expected_arrival), shipment.expected_qty, 0)
 
 
 def project_inbound_by_horizon(
@@ -329,23 +456,46 @@ def project_inbound_by_horizon(
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
     horizons_days: Sequence[int] = DEFAULT_HORIZONS_DAYS,
+    world_version: str | None = None,
 ) -> tuple[dict[str, int], list[InventoryQualityIssue]]:
-    """Project confirmed inbound separately from physical ATP, excluding DELAYED/CANCELLED/RECEIVED."""
+    """Project confirmed inbound separately from physical ATP.
+
+    Conservative policy (`ASSUMPTION — pending business validation by Jayati`):
+    Only `CONFIRMED`, `IN_TRANSIT`, and `PARTIALLY_RECEIVED` count as confirmed supply.
+    `ORDERED`, `DELAYED`, `CANCELLED`, `RECEIVED`, and overdue (`eta <= bc`) are excluded.
+    """
     bc = _utc(business_cutoff)
+    kc = _utc(knowledge_cutoff)
     horizons = sorted({int(h) for h in horizons_days})
     if any(h <= 0 for h in horizons):
         raise ValueError("horizons_days must contain positive integers")
     totals: dict[str, int] = {f"{h}d": 0 for h in horizons}
     issues: list[InventoryQualityIssue] = []
 
-    for sh in sorted(shipments, key=lambda s: str(s.shipment_id)):
+    for sh in sorted(shipments, key=lambda s: s.idempotency_key):
         if sh.sku != sku or sh.destination_location_id != location_id or sh.scenario_id != scenario_id:
             continue
+        if world_version is not None and sh.world_version != world_version:
+            continue
+        if _utc(sh.ordered_at) > bc or _utc(sh.available_at) > kc:
+            continue
+
+        all_revs = [rv for rv in eta_revisions if rv.shipment_id == sh.shipment_id]
         state = effective_shipment_state_as_of(
             sh, eta_revisions, business_cutoff=business_cutoff, knowledge_cutoff=knowledge_cutoff
         )
         if state is None:
+            if not all_revs and (sh.received_qty > 0 or sh.status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED)):
+                issues.append(InventoryQualityIssue(
+                    code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
+                    severity="WARNING",
+                    message=f"legacy shipment {sh.source_ref} lacks initial ETA history; excluded to prevent future leakage",
+                    sku=sku,
+                    location_id=location_id,
+                    ref=sh.source_ref,
+                ))
             continue
+
         status, eta, exp_qty, rec_qty = state
         if status == InboundStatus.CANCELLED:
             issues.append(InventoryQualityIssue(
@@ -359,6 +509,16 @@ def project_inbound_by_horizon(
             continue
         if status == InboundStatus.RECEIVED:
             continue
+        if status == InboundStatus.ORDERED:
+            issues.append(InventoryQualityIssue(
+                code="INBOUND_UNCONFIRMED_ORDERED",
+                severity="INFO",
+                message=f"shipment {sh.source_ref} is ORDERED (unconfirmed) and excluded from confirmed supply",
+                sku=sku,
+                location_id=location_id,
+                ref=sh.source_ref,
+            ))
+            continue
         if status == InboundStatus.DELAYED:
             issues.append(InventoryQualityIssue(
                 code="INBOUND_DELAYED",
@@ -369,8 +529,29 @@ def project_inbound_by_horizon(
                 ref=sh.source_ref,
             ))
             continue
+        if status not in CONFIRMED_INBOUND_STATUSES:
+            issues.append(InventoryQualityIssue(
+                code="INBOUND_EXCLUDED_STATUS",
+                severity="WARNING",
+                message=f"shipment {sh.source_ref} status {status} excluded from confirmed supply",
+                sku=sku,
+                location_id=location_id,
+                ref=sh.source_ref,
+            ))
+            continue
+
         remaining = max(0, exp_qty - rec_qty)
         if remaining == 0:
+            continue
+        if eta <= bc:
+            issues.append(InventoryQualityIssue(
+                code="INBOUND_OVERDUE",
+                severity="WARNING",
+                message=f"shipment {sh.source_ref} is overdue (ETA {eta.isoformat()} <= cutoff {bc.isoformat()})",
+                sku=sku,
+                location_id=location_id,
+                ref=sh.source_ref,
+            ))
             continue
         for h in horizons:
             if bc < eta <= bc + timedelta(days=h):
@@ -385,49 +566,64 @@ def compute_transfer_conservation(
     scenario_id: str,
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
+    world_version: str | None = None,
 ) -> list[TransferBalance]:
-    """Verify origin dispatch vs destination receipt conservation across all locations."""
+    """Verify chronological transfer prefix conservation across all locations.
+
+    Simultaneous timestamp ordering (never UUID business order):
+      0: TRANSFER_OUT
+      1: REVERSAL of TRANSFER_IN
+      2: TRANSFER_IN
+      3: REVERSAL of TRANSFER_OUT
+    """
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     relevant = [
         m for m in movements
         if m.sku == sku
         and m.scenario_id == scenario_id
+        and (world_version is None or m.world_version == world_version)
         and _utc(m.event_time) <= bc
         and _utc(m.available_at) <= kc
     ]
     by_id = {m.movement_id: m for m in relevant}
-    dispatched: dict[str, int] = {}
-    received: dict[str, int] = {}
-    first_dispatch: dict[str, datetime] = {}
-    first_receipt: dict[str, datetime] = {}
 
-    for m in relevant:
-        et = _utc(m.event_time)
+    def _transfer_event(m: StockMovement) -> tuple[str, int, int, int] | None:
+        # returns (transfer_ref, priority, d_delta, r_delta)
         if m.movement_type == MovementType.TRANSFER_OUT and m.transfer_ref:
-            dispatched[m.transfer_ref] = dispatched.get(m.transfer_ref, 0) + (-m.quantity)
-            if m.transfer_ref not in first_dispatch or et < first_dispatch[m.transfer_ref]:
-                first_dispatch[m.transfer_ref] = et
-        elif m.movement_type == MovementType.TRANSFER_IN and m.transfer_ref:
-            received[m.transfer_ref] = received.get(m.transfer_ref, 0) + m.quantity
-            if m.transfer_ref not in first_receipt or et < first_receipt[m.transfer_ref]:
-                first_receipt[m.transfer_ref] = et
-        elif m.movement_type == MovementType.REVERSAL and m.reverses_movement_id in by_id:
+            return (m.transfer_ref, 0, -m.quantity, 0)
+        if m.movement_type == MovementType.TRANSFER_IN and m.transfer_ref:
+            return (m.transfer_ref, 2, 0, m.quantity)
+        if m.movement_type == MovementType.REVERSAL and m.reverses_movement_id in by_id:
             orig = by_id[m.reverses_movement_id]
+            if orig.movement_type == MovementType.TRANSFER_IN and orig.transfer_ref:
+                return (orig.transfer_ref, 1, 0, m.quantity)
             if orig.movement_type == MovementType.TRANSFER_OUT and orig.transfer_ref:
-                dispatched[orig.transfer_ref] = dispatched.get(orig.transfer_ref, 0) - m.quantity
-            elif orig.movement_type == MovementType.TRANSFER_IN and orig.transfer_ref:
-                received[orig.transfer_ref] = received.get(orig.transfer_ref, 0) + m.quantity
+                return (orig.transfer_ref, 3, -m.quantity, 0)
+        return None
+
+    by_ref: dict[str, list[tuple[datetime, int, str, int, int]]] = {}
+    for m in relevant:
+        ev = _transfer_event(m)
+        if ev is not None:
+            ref, prio, d_delta, r_delta = ev
+            by_ref.setdefault(ref, []).append((_utc(m.event_time), prio, m.idempotency_key, d_delta, r_delta))
 
     out: list[TransferBalance] = []
-    for ref in sorted(set(dispatched) | set(received)):
-        d_qty = dispatched.get(ref, 0)
-        r_qty = received.get(ref, 0)
+    for ref in sorted(by_ref):
+        events = sorted(by_ref[ref], key=lambda x: (x[0], x[1], x[2]))
+        d_qty = 0
+        r_qty = 0
+        min_in_transit = 0
+        violation_time: datetime | None = None
+        for ev_time, _, _, d_delta, r_delta in events:
+            d_qty += d_delta
+            r_qty += r_delta
+            running = d_qty - r_qty
+            if running < min_in_transit:
+                min_in_transit = running
+            if running < 0 and violation_time is None:
+                violation_time = ev_time
         in_transit = d_qty - r_qty
-        receipt_before_dispatch = (
-            r_qty > 0
-            and ref in first_receipt
-            and (ref not in first_dispatch or first_receipt[ref] < first_dispatch[ref])
-        )
         out.append(TransferBalance(
             transfer_ref=ref,
             sku=sku,
@@ -435,7 +631,10 @@ def compute_transfer_conservation(
             dispatched_qty=d_qty,
             received_qty=r_qty,
             in_transit_qty=in_transit,
-            conserved=(in_transit >= 0 and not receipt_before_dispatch),
+            conserved=(violation_time is None and in_transit >= 0),
+            min_in_transit_qty=min_in_transit,
+            violation_time=violation_time,
+            world_version=world_version,
         ))
     return out
 
@@ -453,85 +652,92 @@ def compute_evidence_fingerprint(
     reservations: Sequence[StockReservation],
     shipments: Sequence[InboundShipment],
     eta_revisions: Sequence[InboundEtaRevision],
+    counterparty_movements: Sequence[StockMovement] = (),
     horizons_days: Sequence[int] = DEFAULT_HORIZONS_DAYS,
     calculation_version: str = CALCULATION_VERSION,
+    world_version: str | None = None,
 ) -> str:
-    """Canonical SHA-256 of scoped inventory evidence for one (sku, location, scenario, cutoffs).
+    """Canonical SHA-256 of scoped inventory evidence for one (world, sku, location, scenario, cutoffs).
 
-    Row-order independent and unaffected by unrelated SKUs, locations, volatile wall times,
-    or generated snapshot IDs.
+    Row-order independent, timezone-normalized, includes counterparty transfer legs affecting
+    this location, normalizes reservations point-in-time, and excludes unrelated SKUs/scenarios/worlds.
     """
+    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
+
+    def _norm_mv(m: StockMovement) -> dict[str, Any]:
+        return {
+            "idempotency_key": m.idempotency_key,
+            "location_id": m.location_id,
+            "business_date": m.business_date.isoformat(),
+            "event_time": _utc(m.event_time).isoformat(),
+            "available_at": _utc(m.available_at).isoformat(),
+            "movement_type": str(m.movement_type),
+            "quantity": m.quantity,
+            "source_ref": m.source_ref,
+            "evidence_origin": str(m.evidence_origin),
+            "transfer_ref": m.transfer_ref,
+            "reverses_movement_id": str(m.reverses_movement_id) if m.reverses_movement_id else None,
+            "world_version": m.world_version,
+        }
+
     mv_norm = sorted(
-        (
-            {
-                "idempotency_key": m.idempotency_key,
-                "business_date": m.business_date.isoformat(),
-                "event_time": _utc(m.event_time).isoformat(),
-                "available_at": _utc(m.available_at).isoformat(),
-                "movement_type": str(m.movement_type),
-                "quantity": m.quantity,
-                "source_ref": m.source_ref,
-                "evidence_origin": str(m.evidence_origin),
-                "transfer_ref": m.transfer_ref,
-                "reverses_movement_id": str(m.reverses_movement_id) if m.reverses_movement_id else None,
-            }
-            for m in movements
-        ),
+        (_norm_mv(m) for m in movements),
         key=lambda x: (x["event_time"], x["idempotency_key"]),
     )
-    res_norm = sorted(
-        (
-            {
-                "idempotency_key": r.idempotency_key,
-                "quantity": r.quantity,
-                "created_at": _utc(r.created_at).isoformat(),
-                "available_at": _utc(r.available_at).isoformat(),
-                "expires_at": _utc(r.expires_at).isoformat() if r.expires_at else None,
-                "released_at": _utc(r.released_at).isoformat() if r.released_at else None,
-                "released_available_at": _utc(r.released_available_at).isoformat() if r.released_available_at else None,
-                "consumed_at": _utc(r.consumed_at).isoformat() if r.consumed_at else None,
-                "consumed_available_at": _utc(r.consumed_available_at).isoformat() if r.consumed_available_at else None,
-                "purpose": r.purpose,
-            }
-            for r in reservations
-        ),
-        key=lambda x: (x["created_at"], x["idempotency_key"]),
+    cp_norm = sorted(
+        (_norm_mv(m) for m in counterparty_movements if m.location_id != location_id),
+        key=lambda x: (x["location_id"], x["event_time"], x["idempotency_key"]),
     )
+
+    res_norm_list: list[dict[str, Any]] = []
+    for r in reservations:
+        if r.sku != sku or r.location_id != location_id or r.scenario_id != scenario_id:
+            continue
+        if world_version is not None and r.world_version != world_version:
+            continue
+        st = _reservation_effective_state(r, bc, kc)
+        if st is not None and st[0] == "ACTIVE":
+            res_norm_list.append(st[1])
+    res_norm = sorted(res_norm_list, key=lambda x: (x["created_at"], x["idempotency_key"]))
+
     sh_norm = sorted(
         (
             {
                 "idempotency_key": s.idempotency_key,
-                "state": (
-                    {
-                        "status": str(st[0]),
-                        "expected_arrival": st[1].isoformat(),
-                        "expected_qty": st[2],
-                        "received_qty": st[3],
-                    }
-                    if (st := effective_shipment_state_as_of(
-                        s, eta_revisions, business_cutoff=business_cutoff, knowledge_cutoff=knowledge_cutoff
-                    )) is not None
-                    else None
-                ),
+                "world_version": s.world_version,
+                "state": {
+                    "status": str(st[0]),
+                    "expected_arrival": st[1].isoformat(),
+                    "expected_qty": st[2],
+                    "received_qty": st[3],
+                },
             }
             for s in shipments
-            if s.sku == sku and s.destination_location_id == location_id and s.scenario_id == scenario_id
+            if s.sku == sku
+            and s.destination_location_id == location_id
+            and s.scenario_id == scenario_id
+            and (world_version is None or s.world_version == world_version)
+            and (st := effective_shipment_state_as_of(
+                s, eta_revisions, business_cutoff=bc, knowledge_cutoff=kc
+            )) is not None
         ),
         key=lambda x: x["idempotency_key"],
     )
     return _canonical_sha256({
         "calculation_version": calculation_version,
+        "world_version": world_version,
         "sku": sku,
         "location_id": location_id,
         "scenario_id": scenario_id,
-        "business_cutoff": _utc(business_cutoff).isoformat(),
-        "knowledge_cutoff": _utc(knowledge_cutoff).isoformat(),
+        "business_cutoff": bc.isoformat(),
+        "knowledge_cutoff": kc.isoformat(),
         "unavailable_stock": int(unavailable_stock),
         "safety_stock": int(safety_stock),
         "horizons_days": sorted({int(h) for h in horizons_days}),
         "movements": mv_norm,
+        "counterparty_transfer_movements": cp_norm,
         "reservations": res_norm,
-        "shipments": [x for x in sh_norm if x["state"] is not None],
+        "shipments": sh_norm,
     })
 
 
@@ -543,6 +749,7 @@ def build_snapshot(
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
     movements: Sequence[StockMovement],
+    world_version: str,
     reservations: Sequence[StockReservation] = (),
     shipments: Sequence[InboundShipment] = (),
     eta_revisions: Sequence[InboundEtaRevision] = (),
@@ -550,17 +757,29 @@ def build_snapshot(
     safety_stock: int = 0,
     horizons_days: Sequence[int] = DEFAULT_HORIZONS_DAYS,
     source_system: str = "inv-engine",
-    world_version: str = "unknown",
     calculation_version: str = CALCULATION_VERSION,
 ) -> InventorySnapshot:
     """Build a reproducible, immutable point-in-time InventorySnapshot."""
+    wv = _require_world_version(world_version)
+    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
+
     scoped_mv = filter_movements_as_of(
         movements,
         sku=sku,
         location_id=location_id,
         scenario_id=scenario_id,
-        business_cutoff=business_cutoff,
-        knowledge_cutoff=knowledge_cutoff,
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
+        world_version=wv,
+    )
+    cp_mv = _select_counterparty_transfer_movements(
+        movements,
+        sku=sku,
+        location_id=location_id,
+        scenario_id=scenario_id,
+        world_version=wv,
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
     )
     ledger = compute_closing_stock(scoped_mv)
     reserved, active_res = active_reserved_qty(
@@ -568,8 +787,9 @@ def build_snapshot(
         sku=sku,
         location_id=location_id,
         scenario_id=scenario_id,
-        business_cutoff=business_cutoff,
-        knowledge_cutoff=knowledge_cutoff,
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
+        world_version=wv,
     )
     atp = compute_atp(
         on_hand=ledger.closing_stock,
@@ -583,35 +803,36 @@ def build_snapshot(
         sku=sku,
         location_id=location_id,
         scenario_id=scenario_id,
-        business_cutoff=business_cutoff,
-        knowledge_cutoff=knowledge_cutoff,
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
         horizons_days=horizons_days,
+        world_version=wv,
     )
 
-    # Cross-location transfer conservation for this SKU/scenario
     t_balances = compute_transfer_conservation(
-        movements,
+        cp_mv,
         sku=sku,
         scenario_id=scenario_id,
-        business_cutoff=business_cutoff,
-        knowledge_cutoff=knowledge_cutoff,
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
+        world_version=wv,
     )
     in_transit_out = 0
     in_transit_in = 0
-    # Compute location-specific in-transit based on transfer_ref legs involving this location
-    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     out_refs = {
-        m.transfer_ref for m in movements
-        if m.sku == sku and m.location_id == location_id and m.scenario_id == scenario_id
-        and m.movement_type == MovementType.TRANSFER_OUT and m.transfer_ref
-        and _utc(m.event_time) <= bc and _utc(m.available_at) <= kc
+        m.transfer_ref for m in scoped_mv
+        if m.movement_type == MovementType.TRANSFER_OUT and m.transfer_ref
     }
     for tb in t_balances:
         if not tb.conserved:
+            vt = tb.violation_time.isoformat() if tb.violation_time else "unknown"
             issues.append(InventoryQualityIssue(
                 code="TRANSFER_CONSERVATION_VIOLATION",
                 severity="ERROR",
-                message=f"transfer {tb.transfer_ref} received {tb.received_qty} > dispatched {tb.dispatched_qty}",
+                message=(
+                    f"transfer {tb.transfer_ref} violated conservation at {vt} "
+                    f"(min_in_transit={tb.min_in_transit_qty}, final_in_transit={tb.in_transit_qty})"
+                ),
                 sku=sku,
                 location_id=location_id,
                 ref=tb.transfer_ref,
@@ -620,9 +841,14 @@ def build_snapshot(
             in_transit_out += tb.in_transit_qty
 
     for sh in shipments:
-        if sh.sku == sku and sh.destination_location_id == location_id and sh.scenario_id == scenario_id:
+        if (
+            sh.sku == sku
+            and sh.destination_location_id == location_id
+            and sh.scenario_id == scenario_id
+            and sh.world_version == wv
+        ):
             st = effective_shipment_state_as_of(
-                sh, eta_revisions, business_cutoff=business_cutoff, knowledge_cutoff=knowledge_cutoff
+                sh, eta_revisions, business_cutoff=bc, knowledge_cutoff=kc
             )
             if st is not None and st[0] == InboundStatus.IN_TRANSIT:
                 in_transit_in += max(0, st[2] - st[3])
@@ -663,28 +889,29 @@ def build_snapshot(
         sku=sku,
         location_id=location_id,
         scenario_id=scenario_id,
-        business_cutoff=business_cutoff,
-        knowledge_cutoff=knowledge_cutoff,
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
         unavailable_stock=unavailable_stock,
         safety_stock=safety_stock,
         movements=scoped_mv,
+        counterparty_movements=cp_mv,
         reservations=active_res,
         shipments=shipments,
         eta_revisions=eta_revisions,
         horizons_days=horizons_days,
         calculation_version=calculation_version,
+        world_version=wv,
     )
     snap_id = deterministic_uuid(
-        "snap", sku, location_id, scenario_id, _utc(business_cutoff).isoformat(),
-        _utc(knowledge_cutoff).isoformat(), fp, calculation_version,
+        "snap", wv, sku, location_id, scenario_id, bc.isoformat(), kc.isoformat(), fp, calculation_version,
     )
     return InventorySnapshot(
         snapshot_id=snap_id,
         sku=sku,
         location_id=location_id,
         scenario_id=scenario_id,
-        business_cutoff=_utc(business_cutoff),
-        knowledge_cutoff=_utc(knowledge_cutoff),
+        business_cutoff=bc,
+        knowledge_cutoff=kc,
         physical_stock=atp.on_hand,
         reserved_stock=atp.active_reservations,
         unavailable_stock=atp.unavailable_stock,
@@ -700,7 +927,7 @@ def build_snapshot(
         evidence_fingerprint=fp,
         calculation_version=calculation_version,
         source_system=source_system,
-        world_version=world_version,
+        world_version=wv,
     )
 
 
@@ -717,6 +944,7 @@ def reconcile_stock_balance(
     unknown_opening: bool = False,
 ) -> InventoryReconciliationResult:
     """Emit a typed reconciliation record; never silently manufactures adjustments."""
+    wv = _require_world_version(world_version)
     kc = _utc(knowledge_cutoff)
     if observed_stock is None:
         obs = expected_stock
@@ -740,6 +968,7 @@ def reconcile_stock_balance(
         reason = f"unexplained difference of {diff} units (observed {obs} vs expected {expected_stock})"
 
     fp = _canonical_sha256({
+        "world_version": wv,
         "sku": sku,
         "location_id": location_id,
         "scenario_id": scenario_id,
@@ -749,7 +978,7 @@ def reconcile_stock_balance(
         "observed_stock": observed_stock,
         "status": str(status),
     })
-    rec_id = deterministic_uuid("recon", sku, location_id, scenario_id, business_date.isoformat(), fp)
+    rec_id = deterministic_uuid("recon", wv, sku, location_id, scenario_id, business_date.isoformat(), fp)
     return InventoryReconciliationResult(
         reconciliation_id=rec_id,
         sku=sku,
@@ -763,7 +992,7 @@ def reconcile_stock_balance(
         status=status,
         reason=reason,
         evidence_fingerprint=fp,
-        world_version=world_version,
+        world_version=wv,
     )
 
 
@@ -811,12 +1040,8 @@ def reconstruct_baseline_series(
     scenario_id: str = "baseline",
     source_system: str = "baseline-reconstructor",
 ) -> ReconstructionOutput:
-    """Reconstruct mathematically identifiable movements from stock_snapshot + sales_daily.
-
-    Clearly distinguishes OBSERVED sales from INFERRED opening balances and inferred receipts.
-    Never invents supplier identities, PO timestamps, or historical arrival times.
-    Unexplained negative differences are surfaced as DISCREPANCY reconciliation records.
-    """
+    """Reconstruct mathematically identifiable movements from stock_snapshot + sales_daily."""
+    wv = _require_world_version(world_version)
     sales_map: dict[tuple[str, str, date], int] = {}
     for r in sales_rows:
         d = r["sales_date"] if isinstance(r["sales_date"], date) else date.fromisoformat(str(r["sales_date"]))
@@ -870,7 +1095,7 @@ def reconstruct_baseline_series(
                     evidence_origin=EvidenceOrigin.INFERRED,
                     note="implied opening = closing_on_hand + units_sold; prior PO/arrival unknown",
                     source_system=source_system,
-                    world_version=world_version,
+                    world_version=wv,
                     scenario_id=scenario_id,
                 ))
                 running += implied_opening
@@ -896,7 +1121,7 @@ def reconstruct_baseline_series(
                         evidence_origin=EvidenceOrigin.INFERRED,
                         note="inferred receipt = closing - prev_closing + units_sold; PO/supplier/arrival time unknown",
                         source_system=source_system,
-                        world_version=world_version,
+                        world_version=wv,
                         scenario_id=scenario_id,
                     ))
                     running += inferred_receipt
@@ -918,7 +1143,7 @@ def reconstruct_baseline_series(
                     source_ref=f"facts.sales_daily:{sku}:{store_id}:{d.isoformat()}",
                     evidence_origin=EvidenceOrigin.OBSERVED,
                     source_system=source_system,
-                    world_version=world_version,
+                    world_version=wv,
                     scenario_id=scenario_id,
                 ))
                 running -= units_sold
@@ -931,7 +1156,7 @@ def reconstruct_baseline_series(
                 knowledge_cutoff=eod,
                 expected_stock=running,
                 observed_stock=observed_on_hand,
-                world_version=world_version,
+                world_version=wv,
                 unknown_opening=(idx == 0),
             ))
             prev_on_hand = observed_on_hand

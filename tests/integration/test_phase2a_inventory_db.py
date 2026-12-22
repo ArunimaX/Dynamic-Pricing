@@ -77,7 +77,10 @@ def test_migration_upgrade_from_004_preserves_phase1e_evidence_and_is_idempotent
     migrate(test_db_url, reset=True)
     with eng.begin() as conn:
         conn.execute(text("DROP SCHEMA IF EXISTS inventory CASCADE"))
-        conn.execute(text("DELETE FROM public.schema_migrations WHERE filename = '005_inventory_foundation.sql'"))
+        conn.execute(text(
+            "DELETE FROM public.schema_migrations WHERE filename IN "
+            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', '007_inventory_temporal_integrity.sql')"
+        ))
 
     load(test_db_url)
     out = graph.run(datetime(2026, 11, 29, tzinfo=UTC).date(), db_url=test_db_url, llm=None)
@@ -96,9 +99,13 @@ def test_migration_upgrade_from_004_preserves_phase1e_evidence_and_is_idempotent
     )
     assert ap["status"] == "APPROVED"
 
-    # Now upgrade 004 -> 005
+    # Now upgrade 004 -> 005 -> 006 -> 007
     applied = migrate(test_db_url, reset=False)
-    assert applied == ["005_inventory_foundation.sql"]
+    assert applied == [
+        "005_inventory_foundation.sql",
+        "006_inventory_hardening.sql",
+        "007_inventory_temporal_integrity.sql",
+    ]
     # Repeated migration is a no-op
     assert migrate(test_db_url, reset=False) == []
 
@@ -367,13 +374,20 @@ def test_inventory_schema_recovery_export_and_restore(test_db_url):
             "commercially_available, evidence_fingerprint FROM inventory.snapshot ORDER BY snapshot_id"
         )).mappings().one()
 
-    # Disposable rollback of 005 only (core/facts/recs/decisions/audit untouched)
+    # Disposable rollback of 005..007 only (core/facts/recs/decisions/audit untouched)
     with eng.begin() as conn:
         conn.execute(text("DROP SCHEMA inventory CASCADE"))
-        conn.execute(text("DELETE FROM public.schema_migrations WHERE filename = '005_inventory_foundation.sql'"))
+        conn.execute(text(
+            "DELETE FROM public.schema_migrations WHERE filename IN "
+            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', '007_inventory_temporal_integrity.sql')"
+        ))
 
-    # Reapply 005 and restore
-    assert migrate(test_db_url, reset=False) == ["005_inventory_foundation.sql"]
+    # Reapply 005..007 and restore
+    assert migrate(test_db_url, reset=False) == [
+        "005_inventory_foundation.sql",
+        "006_inventory_hardening.sql",
+        "007_inventory_temporal_integrity.sql",
+    ]
     _setup_inv_baseline(test_db_url)
     with eng.begin() as conn:
         istore.append_movements(conn, s5.movements)

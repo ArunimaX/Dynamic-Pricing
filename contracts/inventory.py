@@ -261,6 +261,7 @@ class InboundEtaRevision(_Strict):
     available_at: datetime
     reason: str | None = None
     source_ref: str = Field(min_length=1)
+    is_initial: bool = False
 
     @model_validator(mode="after")
     def _ordered_times(self) -> "InboundEtaRevision":

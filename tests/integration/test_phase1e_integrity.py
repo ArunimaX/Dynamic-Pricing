@@ -670,6 +670,7 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
         "004_scoped_evidence_and_stale_lifecycle.sql",
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
+        "007_inventory_temporal_integrity.sql",
     ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid
