@@ -39,6 +39,12 @@ Events carry immutable source identifiers and evidence fingerprints only — nev
 - **A1-04 / A1-05 (Real fault injection):** Verified long-running stale-handler rollback (`clock_timestamp()`), real subprocess termination after claim (`F04`), and real `pg_terminate_backend()` on a dedicated test-owned session (`F10`).
 - **A1-07 (Requeue auth):** `requeue_dead_letter()` enforces deny-by-default `operator_role == "EVENT_OPERATOR"`.
 
+## 7. Phase 2B-M Final Hardening & Branch Consolidation
+- **M01 (Fail-closed dead-letter requeue):** Removed default privileged role; `operator_role` defaults to `None` and omitting/blank/wrong roles raise `RequeueError` (simulated MVP operator context; production IdP/RBAC deferred to Phase 7).
+- **M02 (Real pre-commit & post-commit crash):** Verified with isolated subprocess kills (`test_m02_real_subprocess_post_commit_and_pre_commit_crash`). Effect, receipt, and `SUCCEEDED` share one atomic PostgreSQL transaction, eliminating any post-commit/pre-ack gap.
+- **M03 (Ordering guarantee):** Explicitly **`ORDERED_EXISTING_PREDECESSORS`** scoped by `(aggregate_type, aggregate_id, COALESCE(world_version, ''), scenario_id, consumer_id)` — NOT global or strict contiguous gap-blocking across unsubscribed event types or pre-subscription events.
+- **M04 / M05 (CI & Governance):** Added `Promothesh/mvp1` to `.github/workflows/ci.yml` push triggers and documented permanent strategy in `docs/development-branch-strategy.md`.
+
 ## 4. Diagrams
 
 ### Atomic Event Publication
