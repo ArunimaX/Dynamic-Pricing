@@ -65,7 +65,7 @@ Promothesh Chatterjee is temporarily responsible for all project workstreams (da
 
 | ID | Description | Impact | Severity | Planned Phase | Interim Owner | Required Evidence | Status | External Dependency |
 |---|---|---|---|---|---|---|---|---|
-| L21 | Transactional event outbox (`010_event_outbox.sql`) | Reliable cross-agent eventing | High | 2B | Promothesh Chatterjee | Migration `010` + delivery tests | DEFERRED | None |
+| L21 | Transactional event outbox (`010_event_outbox.sql`, `011_event_projections.sql`) | Reliable cross-agent eventing | High | 2B | Promothesh Chatterjee | All 4 business producers wired atomically + reference consumers + `270 passed` (`consumer.py` `98%`, `contracts/events.py` `98%`) | VERIFIED_LOCAL | Real agent consumers (2C–2E), auth/retention (7), publication PR |
 | L22 | Demand forecasting | Replaces flat/prior demand | High | 2C | Promothesh Chatterjee | Backtest error metrics | DEFERRED | None |
 | L23 | Inventory Allocation Agent | Proposes transfers/replenishment | High | 2D | Promothesh Chatterjee | Agent integration suite | DEFERRED | None |
 | L24 | Commercial Decision Agent | Combines pricing + stock constraints | High | 2E | Promothesh Chatterjee | End-to-end orchestration tests | DEFERRED | None |

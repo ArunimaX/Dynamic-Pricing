@@ -40,7 +40,7 @@ def _seed_populated_008(db_url: str) -> dict:
         ))
         raw = conn.connection.driver_connection
         for p in sorted(mig_dir.glob("*.sql")):
-            if p.name.startswith("009_"):
+            if p.name.startswith(("009_", "010_", "011_")):
                 continue
             raw.execute(p.read_text(encoding="utf-8"))
             conn.execute(text("INSERT INTO public.schema_migrations (filename) VALUES (:f)"), {"f": p.name})
@@ -120,7 +120,7 @@ def test_m1_01_populated_008_to_009_upgrade_and_immutability(test_db_url):
         assert tgen == "O"
 
     applied = migrate_mod.migrate(test_db_url)
-    assert applied == ["009_inventory_planning_separation.sql"]
+    assert applied == ["009_inventory_planning_separation.sql", "010_event_outbox.sql", "011_event_projections.sql"]
 
     # Re-running is idempotent
     assert migrate_mod.migrate(test_db_url) == []
@@ -201,7 +201,7 @@ def test_m1_01_injected_failure_rolls_back_atomically(test_db_url):
         assert tgen == "O"
 
     # Retrying after failure succeeds cleanly
-    assert migrate_mod.migrate(test_db_url) == ["009_inventory_planning_separation.sql"]
+    assert migrate_mod.migrate(test_db_url) == ["009_inventory_planning_separation.sql", "010_event_outbox.sql", "011_event_projections.sql"]
 
 
 def test_m1_02_null_eta_link_without_initial_plan_is_quarantined():
