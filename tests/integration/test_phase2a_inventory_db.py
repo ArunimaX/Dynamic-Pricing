@@ -79,7 +79,8 @@ def test_migration_upgrade_from_004_preserves_phase1e_evidence_and_is_idempotent
         conn.execute(text("DROP SCHEMA IF EXISTS inventory CASCADE"))
         conn.execute(text(
             "DELETE FROM public.schema_migrations WHERE filename IN "
-            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', '007_inventory_temporal_integrity.sql')"
+            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', "
+            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql')"
         ))
 
     load(test_db_url)
@@ -99,12 +100,13 @@ def test_migration_upgrade_from_004_preserves_phase1e_evidence_and_is_idempotent
     )
     assert ap["status"] == "APPROVED"
 
-    # Now upgrade 004 -> 005 -> 006 -> 007
+    # Now upgrade 004 -> 005..008
     applied = migrate(test_db_url, reset=False)
     assert applied == [
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
         "007_inventory_temporal_integrity.sql",
+        "008_inventory_receipt_evidence.sql",
     ]
     # Repeated migration is a no-op
     assert migrate(test_db_url, reset=False) == []
@@ -201,9 +203,10 @@ def test_reservation_lifecycle_and_partial_inbound_receipt_linking(test_db_url):
         istore.insert_shipments(conn, [sh])
         # Partial receipt 1: 40 of 100
         mv1 = _mk_mv("po1-rcpt-1", MovementType.SUPPLIER_RECEIPT, 40, sc="it-res", ev=T0 + timedelta(hours=5))
-        assert istore.record_inbound_receipt(conn, shipment_id=sh.shipment_id, movement=mv1, eta_revision_id=uuid4()) == 40
-        # Replay exact same receipt -> no double counting!
-        assert istore.record_inbound_receipt(conn, shipment_id=sh.shipment_id, movement=mv1, eta_revision_id=uuid4()) == 40
+        rev1_id = deterministic_uuid("rev", "po1-rcpt-1")
+        assert istore.record_inbound_receipt(conn, shipment_id=sh.shipment_id, movement=mv1, eta_revision_id=rev1_id) == 40
+        # Replay exact same receipt (same movement + same eta_revision_id) -> no double counting!
+        assert istore.record_inbound_receipt(conn, shipment_id=sh.shipment_id, movement=mv1, eta_revision_id=rev1_id) == 40
         # Partial receipt 2: remaining 60 -> RECEIVED
         mv2 = _mk_mv("po1-rcpt-2", MovementType.SUPPLIER_RECEIPT, 60, sc="it-res", ev=T0 + timedelta(hours=8))
         assert istore.record_inbound_receipt(conn, shipment_id=sh.shipment_id, movement=mv2, eta_revision_id=uuid4()) == 100
@@ -379,14 +382,16 @@ def test_inventory_schema_recovery_export_and_restore(test_db_url):
         conn.execute(text("DROP SCHEMA inventory CASCADE"))
         conn.execute(text(
             "DELETE FROM public.schema_migrations WHERE filename IN "
-            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', '007_inventory_temporal_integrity.sql')"
+            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', "
+            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql')"
         ))
 
-    # Reapply 005..007 and restore
+    # Reapply 005..008 and restore
     assert migrate(test_db_url, reset=False) == [
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
         "007_inventory_temporal_integrity.sql",
+        "008_inventory_receipt_evidence.sql",
     ]
     _setup_inv_baseline(test_db_url)
     with eng.begin() as conn:

@@ -23,6 +23,7 @@ from sqlalchemy import Connection, Engine, text
 
 from contracts.inventory import (
     InboundEtaRevision,
+    InboundReceiptLink,
     InboundShipment,
     InboundStatus,
     InventoryLocation,
@@ -530,7 +531,7 @@ def record_inbound_receipt(
     if res["inserted"] == 0:
         link = conn.execute(
             text("""
-                SELECT l.shipment_id, l.movement_id, l.received_qty
+                SELECT l.shipment_id, l.movement_id, l.received_qty, l.eta_revision_id
                 FROM inventory.inbound_receipt_link l
                 JOIN inventory.stock_movement m ON m.movement_id = l.movement_id
                 WHERE m.idempotency_key = :ik
@@ -541,35 +542,25 @@ def record_inbound_receipt(
             raise IdempotencyConflictError(
                 f"movement {movement.idempotency_key!r} already exists without a valid inbound_receipt_link"
             )
-        if link["shipment_id"] != shipment_id or int(link["received_qty"]) != movement.quantity:
+        if (
+            link["shipment_id"] != shipment_id
+            or int(link["received_qty"]) != movement.quantity
+            or (link["eta_revision_id"] is not None and link["eta_revision_id"] != eta_revision_id)
+        ):
             raise IdempotencyConflictError(
                 f"receipt movement {movement.idempotency_key!r} conflicts with existing link "
-                f"(shipment={link['shipment_id']}, qty={link['received_qty']})"
+                f"(shipment={link['shipment_id']}, qty={link['received_qty']}, eta_rev={link['eta_revision_id']})"
             )
         return int(sh["received_qty"])
 
-    conn.execute(
-        text("""
-            INSERT INTO inventory.inbound_receipt_link (shipment_id, movement_id, received_qty)
-            VALUES (:sid, :mid, :qty)
-        """),
-        {"sid": shipment_id, "mid": movement.movement_id, "qty": movement.quantity},
-    )
-    new_total = int(conn.execute(
+    new_total_preview = int(conn.execute(
         text("SELECT COALESCE(SUM(received_qty), 0) FROM inventory.inbound_receipt_link WHERE shipment_id = :sid"),
         {"sid": shipment_id},
-    ).scalar() or 0)
-    new_status = InboundStatus.RECEIVED if new_total >= int(sh["expected_qty"]) else InboundStatus.PARTIALLY_RECEIVED
+    ).scalar() or 0) + movement.quantity
+    new_status = InboundStatus.RECEIVED if new_total_preview >= int(sh["expected_qty"]) else InboundStatus.PARTIALLY_RECEIVED
     actual_arr = movement.event_time if new_status == InboundStatus.RECEIVED else sh["actual_arrival"]
 
-    conn.execute(
-        text("""
-            UPDATE inventory.inbound_shipment
-            SET received_qty = :total, status = :status, actual_arrival = :arr
-            WHERE shipment_id = :sid
-        """),
-        {"sid": shipment_id, "total": new_total, "status": str(new_status), "arr": actual_arr},
-    )
+    # Insert revision FIRST so inbound_receipt_link.eta_revision_id FK is satisfied atomically
     append_eta_revision(
         conn,
         InboundEtaRevision(
@@ -577,7 +568,7 @@ def record_inbound_receipt(
             shipment_id=shipment_id,
             expected_arrival=sh["expected_arrival"],
             expected_qty=int(sh["expected_qty"]),
-            received_qty=new_total,
+            received_qty=new_total_preview,
             status=new_status,
             effective_at=movement.event_time,
             available_at=movement.available_at,
@@ -585,6 +576,25 @@ def record_inbound_receipt(
             source_ref=movement.source_ref,
             is_initial=False,
         ),
+    )
+    conn.execute(
+        text("""
+            INSERT INTO inventory.inbound_receipt_link (shipment_id, movement_id, received_qty, eta_revision_id)
+            VALUES (:sid, :mid, :qty, :rid)
+        """),
+        {"sid": shipment_id, "mid": movement.movement_id, "qty": movement.quantity, "rid": eta_revision_id},
+    )
+    new_total = int(conn.execute(
+        text("SELECT COALESCE(SUM(received_qty), 0) FROM inventory.inbound_receipt_link WHERE shipment_id = :sid"),
+        {"sid": shipment_id},
+    ).scalar() or 0)
+    conn.execute(
+        text("""
+            UPDATE inventory.inbound_shipment
+            SET received_qty = :total, status = :status, actual_arrival = :arr
+            WHERE shipment_id = :sid
+        """),
+        {"sid": shipment_id, "total": new_total, "status": str(new_status), "arr": actual_arr},
     )
     return new_total
 
@@ -764,7 +774,7 @@ def load_inventory_evidence(
     for transfers touching `location_id` within the same `(scenario_id, sku, world_version)` so
     transfer conservation and snapshot fingerprints are identical after DB reload.
     """
-    with engine.connect() as conn:
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
         wv_filter = "AND world_version = :wv" if world_version is not None else ""
         wv_filter_m = "AND m.world_version = :wv" if world_version is not None else ""
         params: dict[str, Any] = {"sc": scenario_id, "sku": sku}
@@ -841,6 +851,7 @@ def load_inventory_evidence(
         ).mappings().all()
         sh_ids = [r["shipment_id"] for r in sh_rows]
         rev_rows: list[Any] = []
+        link_rows: list[Any] = []
         if sh_ids:
             rev_rows = conn.execute(
                 text("""
@@ -852,10 +863,20 @@ def load_inventory_evidence(
                 """),
                 {"sids": sh_ids},
             ).mappings().all()
+            link_rows = conn.execute(
+                text("""
+                    SELECT shipment_id, movement_id, received_qty, eta_revision_id
+                    FROM inventory.inbound_receipt_link
+                    WHERE shipment_id = ANY(:sids)
+                    ORDER BY shipment_id, movement_id
+                """),
+                {"sids": sh_ids},
+            ).mappings().all()
 
     return {
         "movements": [StockMovement(**dict(r)) for r in mv_rows],
         "reservations": [StockReservation(**dict(r)) for r in res_rows],
         "shipments": [InboundShipment(**dict(r)) for r in sh_rows],
         "eta_revisions": [InboundEtaRevision(**dict(r)) for r in rev_rows],
+        "receipt_links": [InboundReceiptLink(**dict(r)) for r in link_rows],
     }

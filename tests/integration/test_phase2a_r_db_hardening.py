@@ -319,16 +319,21 @@ def test_complete_nine_table_recovery_field_by_field(test_db_url):
         audit_before = audit.verify_chain(conn)
         assert all(len(exports[t]) > 0 for t in tables)
 
-    # Disposable rollback of 007 + 006 + 005 only
+    # Disposable rollback of 008 + 007 + 006 + 005 only
     with eng.begin() as conn:
         conn.execute(text("DROP SCHEMA inventory CASCADE"))
-        conn.execute(text("DELETE FROM public.schema_migrations WHERE filename IN ('005_inventory_foundation.sql', '006_inventory_hardening.sql', '007_inventory_temporal_integrity.sql')"))
+        conn.execute(text(
+            "DELETE FROM public.schema_migrations WHERE filename IN "
+            "('005_inventory_foundation.sql', '006_inventory_hardening.sql', "
+            "'007_inventory_temporal_integrity.sql', '008_inventory_receipt_evidence.sql')"
+        ))
 
-    # Reapply 005 + 006 + 007
+    # Reapply 005..008
     assert migrate(test_db_url, reset=False) == [
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
         "007_inventory_temporal_integrity.sql",
+        "008_inventory_receipt_evidence.sql",
     ]
 
     # Restore exact rows in FK order

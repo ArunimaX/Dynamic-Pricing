@@ -270,6 +270,14 @@ class InboundEtaRevision(_Strict):
         return self
 
 
+class InboundReceiptLink(_Strict):
+    """Explicit authoritative link binding an inbound shipment to its receipt movement and revision."""
+    shipment_id: UUID
+    movement_id: UUID
+    received_qty: int = Field(gt=0)
+    eta_revision_id: UUID | None = None
+
+
 class InventoryQualityIssue(_Strict):
     code: str = Field(min_length=1)
     severity: str = Field(pattern=r"^(INFO|WARNING|ERROR)$")

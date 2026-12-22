@@ -1,21 +1,22 @@
-"""Pure deterministic inventory accounting engine (Phase 2A / 2A-A1).
+"""Pure deterministic inventory accounting engine (Phase 2A / 2A-A1 / 2A-A2).
 
 Zero database, network, LLM, or mockworld imports. All quantities are integers
 (unit-based catalogue); monetary arithmetic uses exact `Decimal`.
 
-Phase 2A-A1 invariants (`inv-engine@1.1.0`):
-- Shared canonical evidence projection between snapshot calculation and fingerprinting,
-  including counterparty transfer movements & reversals affecting the requested location.
-- Strict `world_version` and `scenario_id` isolation across all accounting functions.
-- Chronological transfer prefix conservation detecting intermediate negative deficits even
-  when the final balance equals zero (deterministic simultaneous-timestamp ordering).
-- Bitemporal shipment reconstruction from append-only `InboundEtaRevision` records only
-  (never falling back to a mutable later-state shipment summary row).
-- Point-in-time reservation evidence normalization so future/late-reported releases or
-  consumptions cannot leak into historical snapshot fingerprints.
-- Conservative confirmed inbound eligibility (`ASSUMPTION — pending business validation by Jayati`):
-  only `CONFIRMED`, `IN_TRANSIT`, and `PARTIALLY_RECEIVED` qualify as confirmed supply;
-  `ORDERED`, `DELAYED`, `CANCELLED`, and `RECEIVED` are excluded.
+Phase 2A-A2 invariants (`inv-engine@1.2.0`):
+- **A2-01 Receipt-level bitemporal accounting:** received quantities for shipments with
+  linked receipts are derived directly from individually eligible `stock_movement` rows
+  (`event_time <= business_cutoff AND available_at <= knowledge_cutoff`, netting eligible
+  reversals) — NEVER from a cumulative `received_qty` cached on an ETA revision.
+- **A2-02 Quality-inclusive snapshot identity:** canonical structured `quality_issues`
+  (`code`, `severity`, `ref`, `sku`, `location_id`) and receipt-link evidence are hashed
+  into `evidence_fingerprint`, preventing `OK` vs `WARNING` / legacy-excluded collisions.
+- **A2-05 Strict world isolation:** operational snapshots, reconciliations, and baseline
+  reconstructions require an explicit non-empty `world_version` (rejecting `'unknown'`).
+- Retains all Phase 2A-A1 guarantees: counterparty transfer evidence in fingerprints,
+  chronological transfer prefix conservation, bitemporal shipment reconstruction from
+  append-only revisions, point-in-time reservation normalization, and conservative
+  confirmed inbound policy (`ASSUMPTION — provisional, interim review owner: Promothesh`).
 """
 import hashlib
 import json
@@ -30,6 +31,7 @@ from contracts.inventory import (
     DataQualityStatus,
     EvidenceOrigin,
     InboundEtaRevision,
+    InboundReceiptLink,
     InboundShipment,
     InboundStatus,
     InventoryQualityIssue,
@@ -41,10 +43,10 @@ from contracts.inventory import (
     StockReservation,
 )
 
-CALCULATION_VERSION = "inv-engine@1.1.0"
+CALCULATION_VERSION = "inv-engine@1.2.0"
 DEFAULT_HORIZONS_DAYS: tuple[int, ...] = (3, 7, 14)
 
-# ASSUMPTION — pending business validation by Jayati:
+# PROVISIONAL ASSUMPTION — external business validation required (interim owner: Promothesh):
 # Only formally confirmed/in-transit/partially-received shipments count as confirmed future supply.
 CONFIRMED_INBOUND_STATUSES: frozenset[InboundStatus] = frozenset({
     InboundStatus.CONFIRMED,
@@ -411,23 +413,62 @@ def compute_atp(
     )
 
 
+def _eligible_linked_received_qty(
+    shipment: InboundShipment,
+    receipt_links: Sequence[InboundReceiptLink],
+    movements: Sequence[StockMovement],
+    *,
+    business_cutoff: datetime,
+    knowledge_cutoff: datetime,
+) -> int:
+    """Sum individually eligible receipt movements (+ eligible reversals) for one shipment."""
+    bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
+    linked_mv_ids = {lk.movement_id for lk in receipt_links if lk.shipment_id == shipment.shipment_id}
+    if not linked_mv_ids:
+        return 0
+    eligible_mvs = [
+        m for m in movements
+        if m.sku == shipment.sku
+        and m.location_id == shipment.destination_location_id
+        and m.scenario_id == shipment.scenario_id
+        and m.world_version == shipment.world_version
+        and _utc(m.event_time) <= bc
+        and _utc(m.available_at) <= kc
+    ]
+    total = 0
+    for m in eligible_mvs:
+        if m.movement_id in linked_mv_ids and m.movement_type in (
+            MovementType.SUPPLIER_RECEIPT, MovementType.TRANSFER_IN
+        ):
+            total += m.quantity
+        elif m.movement_type == MovementType.REVERSAL and m.reverses_movement_id in linked_mv_ids:
+            total += m.quantity  # negative for reversal of receipt
+    return max(0, total)
+
+
 def effective_shipment_state_as_of(
     shipment: InboundShipment,
     eta_revisions: Sequence[InboundEtaRevision],
     *,
     business_cutoff: datetime,
     knowledge_cutoff: datetime,
+    receipt_links: Sequence[InboundReceiptLink] = (),
+    movements: Sequence[StockMovement] = (),
 ) -> tuple[InboundStatus, datetime, int, int] | None:
     """Return (status, expected_arrival, expected_qty, received_qty) strictly from history.
 
-    When ANY `InboundEtaRevision` exists for this shipment, NEVER fall back to the mutable
-    shipment summary row — only revisions eligible at `(business_cutoff, knowledge_cutoff)` apply.
-    For legacy shipments with zero revisions, fall back conservatively only if unreceived.
+    A2-01 receipt-level bitemporal accounting:
+    When `receipt_links` contains links for this shipment, `received_qty` is derived ONLY
+    from individually eligible linked receipt movements (netting eligible reversals), NEVER
+    from a cumulative `received_qty` cached on an ETA revision. Planning state (`expected_arrival`,
+    `expected_qty`, `CANCELLED`/`DELAYED`) still comes from the latest eligible revision.
     """
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     if _utc(shipment.ordered_at) > bc or _utc(shipment.available_at) > kc:
         return None
     all_revs_for_shipment = [rv for rv in eta_revisions if rv.shipment_id == shipment.shipment_id]
+    has_links = any(lk.shipment_id == shipment.shipment_id for lk in receipt_links)
+
     if all_revs_for_shipment:
         eligible = [
             rv for rv in all_revs_for_shipment
@@ -435,12 +476,35 @@ def effective_shipment_state_as_of(
         ]
         if not eligible:
             return None
-        eligible.sort(key=lambda rv: (_utc(rv.available_at), _utc(rv.effective_at), rv.is_initial is False, str(rv.revision_id)))
+        eligible.sort(
+            key=lambda rv: (_utc(rv.available_at), _utc(rv.effective_at), not rv.is_initial, str(rv.revision_id))
+        )
         latest = eligible[-1]
+        if has_links:
+            # Prefer latest non-terminal planning status (never let an out-of-order receipt revision leak qty!)
+            plan_status = latest.status
+            rec_qty = _eligible_linked_received_qty(
+                shipment, receipt_links, movements, business_cutoff=bc, knowledge_cutoff=kc
+            )
+            if plan_status == InboundStatus.CANCELLED:
+                eff_status = InboundStatus.CANCELLED
+            elif plan_status == InboundStatus.DELAYED:
+                eff_status = InboundStatus.DELAYED
+            elif rec_qty >= latest.expected_qty and latest.expected_qty > 0:
+                eff_status = InboundStatus.RECEIVED
+            elif rec_qty > 0:
+                eff_status = InboundStatus.PARTIALLY_RECEIVED
+            else:
+                # Fall back to initial planning status if latest eligible revision was itself a receipt revision
+                init_revs = [rv for rv in eligible if rv.is_initial]
+                if plan_status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED) and init_revs:
+                    eff_status = init_revs[-1].status
+                else:
+                    eff_status = plan_status
+            return (eff_status, _utc(latest.expected_arrival), latest.expected_qty, rec_qty)
         return (latest.status, _utc(latest.expected_arrival), latest.expected_qty, latest.received_qty)
 
     # Legacy shipment without any historical revision rows:
-    # never leak mutable received/partial state backwards.
     if shipment.received_qty > 0 or shipment.status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED):
         return None
     return (shipment.status, _utc(shipment.expected_arrival), shipment.expected_qty, 0)
@@ -457,13 +521,10 @@ def project_inbound_by_horizon(
     knowledge_cutoff: datetime,
     horizons_days: Sequence[int] = DEFAULT_HORIZONS_DAYS,
     world_version: str | None = None,
+    receipt_links: Sequence[InboundReceiptLink] = (),
+    movements: Sequence[StockMovement] = (),
 ) -> tuple[dict[str, int], list[InventoryQualityIssue]]:
-    """Project confirmed inbound separately from physical ATP.
-
-    Conservative policy (`ASSUMPTION — pending business validation by Jayati`):
-    Only `CONFIRMED`, `IN_TRANSIT`, and `PARTIALLY_RECEIVED` count as confirmed supply.
-    `ORDERED`, `DELAYED`, `CANCELLED`, `RECEIVED`, and overdue (`eta <= bc`) are excluded.
-    """
+    """Project confirmed inbound separately from physical ATP."""
     bc = _utc(business_cutoff)
     kc = _utc(knowledge_cutoff)
     horizons = sorted({int(h) for h in horizons_days})
@@ -482,7 +543,12 @@ def project_inbound_by_horizon(
 
         all_revs = [rv for rv in eta_revisions if rv.shipment_id == sh.shipment_id]
         state = effective_shipment_state_as_of(
-            sh, eta_revisions, business_cutoff=business_cutoff, knowledge_cutoff=knowledge_cutoff
+            sh,
+            eta_revisions,
+            business_cutoff=bc,
+            knowledge_cutoff=kc,
+            receipt_links=receipt_links,
+            movements=movements,
         )
         if state is None:
             if not all_revs and (sh.received_qty > 0 or sh.status in (InboundStatus.PARTIALLY_RECEIVED, InboundStatus.RECEIVED)):
@@ -490,6 +556,15 @@ def project_inbound_by_horizon(
                     code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
                     severity="WARNING",
                     message=f"legacy shipment {sh.source_ref} lacks initial ETA history; excluded to prevent future leakage",
+                    sku=sku,
+                    location_id=location_id,
+                    ref=sh.source_ref,
+                ))
+            elif all_revs and not any(rv.is_initial for rv in all_revs):
+                issues.append(InventoryQualityIssue(
+                    code="LEGACY_SHIPMENT_NO_INITIAL_REVISION",
+                    severity="WARNING",
+                    message=f"legacy shipment {sh.source_ref} has non-initial revisions only; excluded at cutoff",
                     sku=sku,
                     location_id=location_id,
                     ref=sh.source_ref,
@@ -568,14 +643,7 @@ def compute_transfer_conservation(
     knowledge_cutoff: datetime,
     world_version: str | None = None,
 ) -> list[TransferBalance]:
-    """Verify chronological transfer prefix conservation across all locations.
-
-    Simultaneous timestamp ordering (never UUID business order):
-      0: TRANSFER_OUT
-      1: REVERSAL of TRANSFER_IN
-      2: TRANSFER_IN
-      3: REVERSAL of TRANSFER_OUT
-    """
+    """Verify chronological transfer prefix conservation across all locations."""
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
     relevant = [
         m for m in movements
@@ -588,7 +656,6 @@ def compute_transfer_conservation(
     by_id = {m.movement_id: m for m in relevant}
 
     def _transfer_event(m: StockMovement) -> tuple[str, int, int, int] | None:
-        # returns (transfer_ref, priority, d_delta, r_delta)
         if m.movement_type == MovementType.TRANSFER_OUT and m.transfer_ref:
             return (m.transfer_ref, 0, -m.quantity, 0)
         if m.movement_type == MovementType.TRANSFER_IN and m.transfer_ref:
@@ -653,15 +720,13 @@ def compute_evidence_fingerprint(
     shipments: Sequence[InboundShipment],
     eta_revisions: Sequence[InboundEtaRevision],
     counterparty_movements: Sequence[StockMovement] = (),
+    receipt_links: Sequence[InboundReceiptLink] = (),
+    quality_issues: Sequence[InventoryQualityIssue] = (),
     horizons_days: Sequence[int] = DEFAULT_HORIZONS_DAYS,
     calculation_version: str = CALCULATION_VERSION,
     world_version: str | None = None,
 ) -> str:
-    """Canonical SHA-256 of scoped inventory evidence for one (world, sku, location, scenario, cutoffs).
-
-    Row-order independent, timezone-normalized, includes counterparty transfer legs affecting
-    this location, normalizes reservations point-in-time, and excludes unrelated SKUs/scenarios/worlds.
-    """
+    """Canonical SHA-256 of scoped inventory evidence including structured quality states."""
     bc, kc = _utc(business_cutoff), _utc(knowledge_cutoff)
 
     def _norm_mv(m: StockMovement) -> dict[str, Any]:
@@ -718,11 +783,25 @@ def compute_evidence_fingerprint(
             and s.scenario_id == scenario_id
             and (world_version is None or s.world_version == world_version)
             and (st := effective_shipment_state_as_of(
-                s, eta_revisions, business_cutoff=bc, knowledge_cutoff=kc
+                s,
+                eta_revisions,
+                business_cutoff=bc,
+                knowledge_cutoff=kc,
+                receipt_links=receipt_links,
+                movements=movements,
             )) is not None
         ),
         key=lambda x: x["idempotency_key"],
     )
+
+    # A2-02: canonical structured quality evidence (excludes volatile message prose)
+    q_norm = sorted(
+        {
+            (i.code, i.severity, i.sku or "", i.location_id or "", i.ref or "")
+            for i in quality_issues
+        }
+    )
+
     return _canonical_sha256({
         "calculation_version": calculation_version,
         "world_version": world_version,
@@ -738,6 +817,10 @@ def compute_evidence_fingerprint(
         "counterparty_transfer_movements": cp_norm,
         "reservations": res_norm,
         "shipments": sh_norm,
+        "quality_states": [
+            {"code": c, "severity": s, "sku": sk, "location_id": loc, "ref": ref}
+            for c, s, sk, loc, ref in q_norm
+        ],
     })
 
 
@@ -753,6 +836,7 @@ def build_snapshot(
     reservations: Sequence[StockReservation] = (),
     shipments: Sequence[InboundShipment] = (),
     eta_revisions: Sequence[InboundEtaRevision] = (),
+    receipt_links: Sequence[InboundReceiptLink] = (),
     unavailable_stock: int = 0,
     safety_stock: int = 0,
     horizons_days: Sequence[int] = DEFAULT_HORIZONS_DAYS,
@@ -807,6 +891,8 @@ def build_snapshot(
         knowledge_cutoff=kc,
         horizons_days=horizons_days,
         world_version=wv,
+        receipt_links=receipt_links,
+        movements=scoped_mv,
     )
 
     t_balances = compute_transfer_conservation(
@@ -848,7 +934,12 @@ def build_snapshot(
             and sh.world_version == wv
         ):
             st = effective_shipment_state_as_of(
-                sh, eta_revisions, business_cutoff=bc, knowledge_cutoff=kc
+                sh,
+                eta_revisions,
+                business_cutoff=bc,
+                knowledge_cutoff=kc,
+                receipt_links=receipt_links,
+                movements=scoped_mv,
             )
             if st is not None and st[0] == InboundStatus.IN_TRANSIT:
                 in_transit_in += max(0, st[2] - st[3])
@@ -898,6 +989,8 @@ def build_snapshot(
         reservations=active_res,
         shipments=shipments,
         eta_revisions=eta_revisions,
+        receipt_links=receipt_links,
+        quality_issues=issues,
         horizons_days=horizons_days,
         calculation_version=calculation_version,
         world_version=wv,

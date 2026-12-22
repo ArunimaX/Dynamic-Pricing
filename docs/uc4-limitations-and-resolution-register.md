@@ -1,0 +1,94 @@
+# UC4 Limitations and Resolution Register
+
+## Temporary Single-Maintainer Operating Model
+
+Promothesh Chatterjee is temporarily responsible for all project workstreams (data engineering, backend, AI/ML, commercial policy analysis, orchestration, frontend, database architecture, QA, technical acceptance, and provisional synthetic-MVP business reviews) while Jayati, Arunima, and Indrani are unavailable.
+
+**Verification distinctions (never conflated):**
+1. Automated verification (pytest, coverage, PostgreSQL checks, hosted CI)
+2. Separate technical review (documented adversarial diff/invariant check)
+3. Single-maintainer human acceptance (interim owner: Promothesh Chatterjee — **never** attributed to absent team members)
+4. External business validation (requires real retailer data or sponsor sign-off)
+5. Production authorization (not granted; this is a synthetic-data MVP)
+
+## Future Phase Ownership (Planned — Not Yet Implemented)
+
+| Phase | Scope |
+|---|---|
+| `2A-BV` | Commercial policy analysis and provisional validation |
+| `2A-M` | Reviewed integration acceptance of PR #3 into `arunima/mvp-v1` |
+| `2B` | Transactional event outbox (`009_event_outbox.sql`) and event delivery |
+| `2C` | Demand forecasting and inventory risk |
+| `2D` | Inventory Allocation Agent |
+| `2E` | Commercial Decision Agent |
+| `2F` | Integrated inventory and commercial cockpit |
+| `3` | Commodity Intelligence Agent |
+| `4` | Promotion Optimisation Agent |
+| `5` | Customer Intent Agent |
+| `6` | Unified executive cockpit and live LLM validation |
+| `7` | Production-oriented hardening, auth, monitoring, real-data integration, reliability |
+| `8` | Controlled release preparation and TCS acceptance |
+
+## Register (`L01`–`L42`)
+
+### Inventory Integrity
+
+| ID | Description | Impact | Severity | Planned Phase | Interim Owner | Required Evidence | Status | External Dependency |
+|---|---|---|---|---|---|---|---|---|
+| L01 | Out-of-order partial receipt reconstruction | Could leak future receipt qty into earlier cutoffs | High | 2A-A2 | Promothesh Chatterjee | All 4 cutoff combos from PG reload (`test_a2_01`) | VERIFIED | None |
+| L02 | Data quality fingerprint collisions | `OK` vs `WARNING` could share snapshot ID | High | 2A-A2 | Promothesh Chatterjee | Distinct fingerprints (`test_a2_02`) | VERIFIED | None |
+| L03 | Missing initial shipment history (pre-007 rows) | Cannot reconstruct pre-007 partial/received states | Medium | 2A-A2 | Promothesh Chatterjee | `scripts/diagnose_legacy_shipments.py` + `LEGACY_SHIPMENT_NO_INITIAL_REVISION` | IMPLEMENTED | Legacy backfill data if real |
+| L04 | Receipt replay identity (`eta_revision_id`) | Replay with changed revision ID could pass silently | High | 2A-A2 | Promothesh Chatterjee | Migration `008` FK + `IdempotencyConflictError` test | VERIFIED | None |
+| L05 | World isolation across queries & engine | Mixed-world contamination | High | 2A-A2 | Promothesh Chatterjee | Required `world_version` + isolation tests | VERIFIED | None |
+| L06 | Inventory engine branch coverage | Defensive edge paths untested | Low | 2A-A2 | Promothesh Chatterjee | `pytest --cov=engines --cov-branch` | VERIFIED | None |
+| L07 | Inventory persistence branch coverage | Defensive store paths untested | Low | 2A-A2 | Promothesh Chatterjee | Expanded coverage report | IN_PROGRESS | None |
+| L08 | Consistent multi-table evidence reads | Torn reads under concurrent writes | High | 2A-A2 | Promothesh Chatterjee | `REPEATABLE READ` in `load_inventory_evidence()` | VERIFIED | None |
+| L09 | Synthetic transfer-lane assumptions | Costs/lead times/case packs are placeholders | Medium | 2A-BV | Promothesh Chatterjee | Real logistics tariff review | PROVISIONAL_ASSUMPTION | Retailer supply chain data |
+| L10 | Missing independently observed supplier evidence | Baseline receipts are `INFERRED` from deltas | Medium | 7 | Promothesh Chatterjee | Real WMS/PO feed | EXTERNAL_VALIDATION_REQUIRED | Retailer ERP/WMS |
+
+### Commercial Policy
+
+| ID | Description | Impact | Severity | Planned Phase | Interim Owner | Required Evidence | Status | External Dependency |
+|---|---|---|---|---|---|---|---|---|
+| L11 | KVI halo assumption (`£0.30/extra unit`) | Zero halo flips all `MATCH` to `HOLD` | High | 2A-BV | Promothesh Chatterjee | Empirical basket analysis | PROVISIONAL_ASSUMPTION | Retailer basket data |
+| L12 | KVI elasticity multiplier (`1.8`) | Drives KVI price-cut sensitivity | Medium | 2A-BV | Promothesh Chatterjee | Historical elasticity fit | PROVISIONAL_ASSUMPTION | Retailer sales history |
+| L13 | HOLD weekly erosion (`0.0%`) | Under-prices long-run share loss | Medium | 2A-BV | Promothesh Chatterjee | Sensitivity + commercial review | PROVISIONAL_ASSUMPTION | Business sponsor |
+| L14 | `OIL-006` threshold decision (`4.85% < 6.0%`) | Planted shock stays below alert threshold | Low | 2A-BV | Promothesh Chatterjee | Policy decision record | EXTERNAL_VALIDATION_REQUIRED | Commercial sponsor |
+| L15 | `OIL-002` display convention (`10.08%` vs `10.07%`) | Minor display rounding divergence vs raw ratio | Low | 2A-BV | Promothesh Chatterjee | v2 display policy note | OPEN | None |
+| L16 | Confirmed inbound policy (`ORDERED` excluded) | Controls supply planning conservatism | Medium | 2A-BV | Promothesh Chatterjee | Commercial sign-off on `CONFIRMED_INBOUND_STATUSES` | PROVISIONAL_ASSUMPTION | Supply chain owner |
+| L17 | Transfer profitability | Stock feasibility does not imply net profit | High | 2D / 2E | Promothesh Chatterjee | Transfer cost vs margin model | DEFERRED | Real freight costs |
+| L18 | Financial uncertainty and sensitivity | Conditional model scenarios only | Medium | 2C / 2E | Promothesh Chatterjee | Calibrated intervals | DEFERRED | Historical data |
+| L19 | Product cannibalisation | Cross-SKU demand shifts unmodelled | Medium | 2C / 4 | Promothesh Chatterjee | Cross-elasticity model | DEFERRED | Retailer panel data |
+| L20 | Customer offer fairness | Targeted offer ethics/compliance | Medium | 5 | Promothesh Chatterjee | Policy guardrails | DEFERRED | Legal/commercial |
+
+### AI and Orchestration
+
+| ID | Description | Impact | Severity | Planned Phase | Interim Owner | Required Evidence | Status | External Dependency |
+|---|---|---|---|---|---|---|---|---|
+| L21 | Transactional event outbox (`009_event_outbox.sql`) | Reliable cross-agent eventing | High | 2B | Promothesh Chatterjee | Migration `009` + delivery tests | DEFERRED | None |
+| L22 | Demand forecasting | Replaces flat/prior demand | High | 2C | Promothesh Chatterjee | Backtest error metrics | DEFERRED | None |
+| L23 | Inventory Allocation Agent | Proposes transfers/replenishment | High | 2D | Promothesh Chatterjee | Agent integration suite | DEFERRED | None |
+| L24 | Commercial Decision Agent | Combines pricing + stock constraints | High | 2E | Promothesh Chatterjee | End-to-end orchestration tests | DEFERRED | None |
+| L25 | Multi-agent conflict resolution | Mediates competing proposals | High | 2E | Promothesh Chatterjee | Conflict-matrix tests | DEFERRED | None |
+| L26 | Commodity Intelligence Agent | Input-cost signal tracking | Medium | 3 | Promothesh Chatterjee | Agent suite | DEFERRED | Commodity feeds |
+| L27 | Promotion Optimisation Agent | Promo planning | Medium | 4 | Promothesh Chatterjee | Agent suite | DEFERRED | None |
+| L28 | Customer Intent Agent | Targeted offer signals | Medium | 5 | Promothesh Chatterjee | Agent suite | DEFERRED | None |
+| L29 | Live Ollama validation | Optional local LLM narrative testing | Low | 6 | Promothesh Chatterjee | Live groundedness eval | DEFERRED | Local Ollama runtime |
+| L30 | Model monitoring and drift | Detects silent degradation | Medium | 7 | Promothesh Chatterjee | Drift dashboard/alerts | DEFERRED | None |
+
+### Frontend and Operations
+
+| ID | Description | Impact | Severity | Planned Phase | Interim Owner | Required Evidence | Status | External Dependency |
+|---|---|---|---|---|---|---|---|---|
+| L31 | Inventory cockpit | Surfaces ATP/inbound/reconciliation UI | Medium | 2F | Promothesh Chatterjee | Browser E2E | DEFERRED | None |
+| L32 | Unified executive cockpit | Cross-agent decision workspace | Medium | 6 | Promothesh Chatterjee | Browser E2E | DEFERRED | None |
+| L33 | Production authentication | `AUTH_MODE=demo` uses `simulated:*` only | High | 7 | Promothesh Chatterjee | OIDC/JWT integration | EXTERNAL_VALIDATION_REQUIRED | Corporate IdP |
+| L34 | Role-based access control | Category/role enforcement from IdP | High | 7 | Promothesh Chatterjee | RBAC audit | DEFERRED | Corporate IdP |
+| L35 | Branch protection & review governance | `arunima/mvp-v1` currently unprotected | Medium | 2A-M / 7 | Promothesh Chatterjee | GitHub ruleset config | OPEN | Repo admin |
+| L36 | GitHub Actions maintenance | Upgrade `actions/checkout@v4` & `setup-node@v4` off Node 20 warning | Low | 7 | Promothesh Chatterjee | Green CI without deprecation | OPEN | None |
+| L37 | Centralized observability | Logs, metrics, tracing | Medium | 7 | Promothesh Chatterjee | Telemetry stack | DEFERRED | Hosting env |
+| L38 | Backup and disaster recovery | Automated PG backups + restore drills | High | 7 | Promothesh Chatterjee | Scheduled restore test | DEFERRED | Hosting env |
+| L39 | Load and resilience testing | Sustained concurrency verification | Medium | 7 | Promothesh Chatterjee | Load test report | DEFERRED | None |
+| L40 | Real retailer data integration | Replaces seeded mock world | High | 7 | Promothesh Chatterjee | ETL contract + DQ checks | EXTERNAL_VALIDATION_REQUIRED | Partner retailer |
+| L41 | Controlled deployment and rollback | No store price changes enabled in MVP | High | 8 | Promothesh Chatterjee | Staging rehearsal | DEFERRED | Sponsor approval |
+| L42 | TCS acceptance & requirement traceability | Formal academic/industry sign-off | Medium | 8 | Promothesh Chatterjee | Final traceability pack | OPEN | TCS review |

@@ -49,7 +49,7 @@ def _mv(key: str, mtype: MovementType, qty: int, ev: datetime, *, avail=None,
 
 
 def test_correction_a_origin_fingerprint_tracks_counterparty_transfer_evidence():
-    assert CALCULATION_VERSION == "inv-engine@1.1.0"
+    assert CALCULATION_VERSION == "inv-engine@1.2.0"
     m_open = _mv("a-open", MovementType.OPENING_BALANCE, 100, T0)
     m_out = _mv("a-out", MovementType.TRANSFER_OUT, -10, T0 + timedelta(hours=1), transfer_ref="T")
     m_in = _mv("a-in", MovementType.TRANSFER_IN, 10, T0 + timedelta(hours=2), loc="LOC-Y", transfer_ref="T")

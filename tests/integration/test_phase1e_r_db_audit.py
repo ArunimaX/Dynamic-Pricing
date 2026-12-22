@@ -80,13 +80,14 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         audit.append(conn, actor="v1.manager", action="RECOMMENDATION_APPROVED",
                      subject=f"recommendation:{ids['APPROVED']}", payload={"reason": "Historical v1 approval"})
 
-    # Apply 003 + 004 + 005 + 006 + 007
+    # Apply 003 + 004 + 005 + 006 + 007 + 008
     assert migrate(seeded_db, reset=False) == [
         "003_integrity_and_revisions.sql",
         "004_scoped_evidence_and_stale_lifecycle.sql",
         "005_inventory_foundation.sql",
         "006_inventory_hardening.sql",
         "007_inventory_temporal_integrity.sql",
+        "008_inventory_receipt_evidence.sql",
     ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []
