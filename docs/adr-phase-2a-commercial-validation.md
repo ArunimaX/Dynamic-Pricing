@@ -57,3 +57,12 @@ Added zero-side-effect modules:
 | `CONFIRMED_INBOUND_STATUSES` | Retain `{CONFIRMED, IN_TRANSIT, PARTIALLY_RECEIVED}` | `PROVISIONAL` | Supplier OTIF history |
 | `INV-S5` profitability | Report transport-only break-even; do NOT call profitable | `MATHEMATICALLY_VERIFIED` | Carrier/handling cost card |
 | Phase 2B outbox migration | Renumber planned outbox to `010_event_outbox.sql` | `PLANNED` | None |
+
+## 5. Phase 2A-M1 Bounded Pre-Merge Corrections
+
+- **M1-01 (Populated `008→009` upgrade):** Confirmed `SQLSTATE P0001` from `trg_inv_eta_rev_append_only`. Fixed in `db/migrate.py` with a single-transaction `ACCESS EXCLUSIVE` lock disabling and immediately re-enabling only `trg_inv_eta_rev_append_only` around the unmodified `009_inventory_planning_separation.sql` text (never uses `session_replication_role`). Verified upgrade, idempotency, injected-failure atomic rollback, and post-upgrade `UPDATE`/`DELETE` rejection in `tests/integration/test_phase2a_m1_migration_and_provenance.py`.
+- **M1-02 (Legacy receipt provenance):** Shipments with null `eta_revision_id` receipt links and no `is_initial=True` planning revision are quarantined (`3d/7d/14d=0`) with `LEGACY_AMBIGUOUS_RECEIPT_PROVENANCE` (`WARNING`).
+- **M1-03 (Financial input validation):** Ordinary costs (`unit_transfer_cost`, `handling_cost_total`, `donor_opportunity_loss`, `incremental_holding_cost`, `additional_incremental_costs`) must be finite non-negative `Decimal` values; booleans coerced as ints and invalid currency codes are rejected; legitimate negative `unit_sales_contribution` remains permitted.
+- **M1-04 (`INV-S5` traceability):** `_inv_s5_transfer_economics()` now derives directly from `mockworld.inventory_scenarios.build_scenario_packs()["INV-S5"]` (`SNK-004`, not `OIL-001`), reporting both constrained (`ST-M01`, `30`) and feasible alt (`WH-CENT01`, `40`) donors.
+- **M1-05 (Paired uncertainty):** Added CRN paired delta diagnostics (`summarize_paired_deltas`, `simulate_paired_option_delta`) reporting mean, P10/P50/P90, `P(Δ>0)`, `P(Δ<0)`, `P(Δ=0)`, conditional mean loss, and `E[min(Δ,0)]`, separate from marginal median differences.
+- **M1-06 (Report completeness):** Added `OIL-001` point vs grid-switch reconciliation (`£0.3057` vs `£0.31`), joint halo × elasticity sweep, `OIL-006` exact `x.x9` boundaries (`£6.09` / `£6.59`), `OIL-002` exact 2dp (`10.07%`), and elasticity evidence readiness summary.

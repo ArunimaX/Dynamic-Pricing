@@ -13,9 +13,11 @@ from engines.commercial_economics import (
     constant_elasticity_units,
     evaluate_option_economics,
     evaluate_transfer_economics,
+    simulate_paired_option_delta,
     sku_gross_profit,
+    summarize_paired_deltas,
 )
-from scripts.commercial_validation import build_validation_report, render_markdown
+from scripts.commercial_validation import _inv_s5_transfer_economics, build_validation_report, render_markdown
 
 
 class TestSkuGrossProfit:
@@ -246,3 +248,126 @@ class TestCommercialValidationDeterminism:
         r2 = build_validation_report(gathered, policy, "competitive@1.1.0", "0" * 64, date(2026, 11, 29))
         assert r1 == r2
         assert render_markdown(r1) == render_markdown(r2)
+
+
+class TestM1ValidationAndPairedDiagnostics:
+    def test_m1_03_negative_ordinary_costs_and_bad_types_rejected(self):
+        # Exact reported negative freight counterexample
+        with pytest.raises(ValueError, match="ordinary cost"):
+            evaluate_transfer_economics(
+                sku="SNK-004",
+                recipient_shortage=35,
+                case_pack_units=10,
+                donor_spare=40,
+                unit_sales_contribution=Decimal("0"),
+                unit_transfer_cost=Decimal("-0.12"),
+                handling_cost_total=Decimal("0"),
+                donor_opportunity_loss=Decimal("0"),
+                incremental_holding_cost=Decimal("0"),
+            )
+        for bad_kw in [
+            {"handling_cost_total": Decimal("-0.01")},
+            {"donor_opportunity_loss": Decimal("-1.00")},
+            {"incremental_holding_cost": Decimal("-0.50")},
+            {"unit_transfer_cost": Decimal("NaN")},
+            {"unit_sales_contribution": Decimal("Infinity")},
+            {"recipient_shortage": True},
+            {"case_pack_units": 0},
+            {"donor_spare": -1},
+            {"lane_capacity_units": 0},
+            {"expected_recovered_units": -5},
+            {"currency": "gbp"},
+        ]:
+            with pytest.raises(ValueError):
+                evaluate_transfer_economics(
+                    sku="SNK-004",
+                    recipient_shortage=bad_kw.pop("recipient_shortage", 35),
+                    case_pack_units=bad_kw.pop("case_pack_units", 10),
+                    donor_spare=bad_kw.pop("donor_spare", 40),
+                    **bad_kw,
+                )
+
+    def test_m1_03_negative_unit_contribution_allowed_not_profitable(self):
+        res = evaluate_transfer_economics(
+            sku="SNK-004",
+            recipient_shortage=35,
+            case_pack_units=10,
+            donor_spare=40,
+            unit_sales_contribution=Decimal("-0.50"),
+            unit_transfer_cost=Decimal("0.12"),
+            handling_cost_total=Decimal("0"),
+            donor_opportunity_loss=Decimal("0"),
+            incremental_holding_cost=Decimal("0"),
+        )
+        assert res.classification == TransferEconomicsClassification.STOCK_FEASIBLE
+        assert res.net_incremental_contribution == Decimal("-22.30")
+
+    def test_m1_03_option_and_demand_boundaries(self):
+        with pytest.raises(ValueError):
+            evaluate_option_economics(
+                sku="T", option_name="M", current_price=Decimal("0"), proposed_price=Decimal("1"),
+                unit_cost=Decimal("0.5"), hold_expected_units=Decimal("10"), proposed_expected_units=Decimal("10"),
+            )
+        with pytest.raises(ValueError):
+            evaluate_option_economics(
+                sku="T", option_name="M", current_price=Decimal("2"), proposed_price=Decimal("1"),
+                unit_cost=Decimal("0.5"), hold_expected_units=Decimal("-1"), proposed_expected_units=Decimal("10"),
+            )
+        with pytest.raises(ValueError):
+            evaluate_option_economics(
+                sku="T", option_name="M", current_price=Decimal("2"), proposed_price=Decimal("1"),
+                unit_cost=Decimal("0.5"), hold_expected_units=Decimal("10"), proposed_expected_units=Decimal("10"),
+                additional_incremental_costs=Decimal("-0.01"),
+            )
+        with pytest.raises(ValueError):
+            evaluate_option_economics(
+                sku="T", option_name="M", current_price=Decimal("2"), proposed_price=Decimal("1"),
+                unit_cost=Decimal("-0.1"), hold_expected_units=Decimal("10"), proposed_expected_units=Decimal("10"),
+            )
+        with pytest.raises(ValueError):
+            constant_elasticity_units(Decimal("-1"), Decimal("1"), Decimal("1"), -1.0)
+        with pytest.raises(ValueError):
+            constant_elasticity_units(Decimal("1"), Decimal("1"), Decimal("1"), float("nan"))
+        with pytest.raises(ValueError):
+            compounded_hold_erosion_units(Decimal("-1"), Decimal("0"), Decimal("1"))
+        with pytest.raises(ValueError):
+            compounded_hold_erosion_units(Decimal("1"), Decimal("100"), Decimal("1"))
+
+    def test_m1_04_inv_s5_uses_authoritative_snk_004(self):
+        inv = _inv_s5_transfer_economics()
+        assert inv["scenario_id"] == "INV-S5"
+        assert inv["sku"] == "SNK-004"
+        assert inv["physical_inventory_units"] == 120
+        assert inv["reserved_inventory_units"] == 20
+        assert inv["safety_stock_units"] == 10
+        assert inv["commercially_available_units"] == 90
+        assert inv["recipient_shortage_units"] == 35
+        assert inv["minimum_case_pack_transfer_units"] == 40
+        assert inv["donor_constrained"]["stock_feasible"] is False
+        assert inv["donor_constrained"]["remaining_shortage_units"] == 5
+        assert inv["donor_feasible_alt"]["stock_feasible"] is True
+        assert inv["donor_feasible_alt"]["low_freight_total_gbp"] == "4.80"
+        assert inv["donor_feasible_alt"]["high_freight_total_gbp"] == "12.80"
+        assert inv["donor_feasible_alt"]["low_transport_only_be_unit_contrib_gbp"] == "0.1371"
+        assert inv["donor_feasible_alt"]["high_transport_only_be_unit_contrib_gbp"] == "0.3657"
+
+    def test_m1_05_paired_median_differs_from_diff_of_medians(self):
+        # X = [1, 10, 12], Y = [0, 12, 1] -> X-Y = [1, -2, 11]
+        # median(X-Y) = 1.00, whereas median(X) - median(Y) = 10 - 1 = 9.00
+        s = summarize_paired_deltas([1, 10, 12], [0, 12, 1])
+        assert s["p50_delta_gbp"] == "1.00"
+        assert s["diff_of_marginal_medians_gbp"] == "9.00"
+        assert s["conditional_mean_loss_gbp"] == "-2.00"
+        assert s["expected_downside_contribution_gbp"] == "-0.67"
+
+        r1 = simulate_paired_option_delta(
+            our_price=Decimal("0.99"), our_pack=Decimal("1"), proposed_price=Decimal("0.89"),
+            cost=Decimal("0.60"), baseline_units_per_day=10.0, elasticity_mean=-3.96, elasticity_sd=0.9,
+            halo_margin_per_extra_unit=Decimal("0.30"),
+        )
+        r2 = simulate_paired_option_delta(
+            our_price=Decimal("0.99"), our_pack=Decimal("1"), proposed_price=Decimal("0.89"),
+            cost=Decimal("0.60"), baseline_units_per_day=10.0, elasticity_mean=-3.96, elasticity_sd=0.9,
+            halo_margin_per_extra_unit=Decimal("0.30"),
+        )
+        assert r1 == r2

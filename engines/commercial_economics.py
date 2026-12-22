@@ -5,7 +5,10 @@ Zero database, LLM, network, or mockworld imports. All monetary calculations use
 executes price changes or stock transfers.
 """
 import math
+import re
+from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
+import numpy as np
 
 from contracts.commercial_economics import (
     BreakEvenClassification,
@@ -17,6 +20,7 @@ from contracts.commercial_economics import (
 
 MONEY_Q = Decimal("0.01")
 UNIT_Q = Decimal("0.0001")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 
 
 def _q_money(v: Decimal) -> Decimal:
@@ -28,9 +32,32 @@ def _q_unit(v: Decimal) -> Decimal:
 
 
 def _require_finite(val: Decimal, name: str) -> Decimal:
-    if not val.is_finite():
-        raise ValueError(f"{name} must be finite, got {val!r}")
+    if not isinstance(val, Decimal) or not val.is_finite():
+        raise ValueError(f"{name} must be a finite Decimal, got {val!r}")
     return val
+
+
+def _require_non_negative_cost(val: Decimal | None, name: str) -> Decimal | None:
+    if val is None:
+        return None
+    d = _require_finite(val, name)
+    if d < 0:
+        raise ValueError(f"{name} (ordinary cost) must be >= 0, got {d}")
+    return d
+
+
+def _require_int(val: int, name: str, *, min_value: int = 0) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer (not bool), got {val!r}")
+    if val < min_value:
+        raise ValueError(f"{name} must be >= {min_value}, got {val}")
+    return val
+
+
+def _require_currency(currency: str) -> str:
+    if not isinstance(currency, str) or not _CURRENCY_RE.match(currency):
+        raise ValueError(f"invalid ISO currency code: {currency!r}")
+    return currency
 
 
 def sku_gross_profit(selling_price: Decimal, unit_cost: Decimal, expected_units: Decimal) -> Decimal:
@@ -65,7 +92,8 @@ def evaluate_option_economics(
     hold_horizon_days: int | None = None,
 ) -> OptionEconomicsResult:
     """Compute exact incremental SKU GP, basket halo, total contribution, and break-even halo."""
-    if hold_currency is not None and hold_currency != currency:
+    _require_currency(currency)
+    if hold_currency is not None and _require_currency(hold_currency) != currency:
         raise ValueError(f"currency mismatch: {currency} vs {hold_currency}")
     if hold_horizon_days is not None and hold_horizon_days != horizon_days:
         raise ValueError(f"horizon mismatch: {horizon_days}d vs {hold_horizon_days}d")
@@ -187,12 +215,20 @@ def evaluate_transfer_economics(
     currency: str = "GBP",
 ) -> TransferEconomicsResult:
     """Deterministic transfer feasibility + profitability check (never double-counts acquisition cost)."""
-    if recipient_shortage < 0 or donor_spare < 0:
-        raise ValueError("recipient_shortage and donor_spare must be >= 0")
-    if case_pack_units <= 0:
-        raise ValueError("case_pack_units must be > 0")
-    if lane_capacity_units is not None and lane_capacity_units <= 0:
-        raise ValueError("lane_capacity_units must be > 0 when specified")
+    _require_currency(currency)
+    recipient_shortage = _require_int(recipient_shortage, "recipient_shortage", min_value=0)
+    case_pack_units = _require_int(case_pack_units, "case_pack_units", min_value=1)
+    donor_spare = _require_int(donor_spare, "donor_spare", min_value=0)
+    if lane_capacity_units is not None:
+        lane_capacity_units = _require_int(lane_capacity_units, "lane_capacity_units", min_value=1)
+
+    if unit_sales_contribution is not None:
+        # Legitimate negative unit contribution (e.g. loss leader) is allowed, but must be finite.
+        unit_sales_contribution = _require_finite(unit_sales_contribution, "unit_sales_contribution")
+    unit_transfer_cost = _require_non_negative_cost(unit_transfer_cost, "unit_transfer_cost")
+    handling_cost_total = _require_non_negative_cost(handling_cost_total, "handling_cost_total")
+    donor_opportunity_loss = _require_non_negative_cost(donor_opportunity_loss, "donor_opportunity_loss")
+    incremental_holding_cost = _require_non_negative_cost(incremental_holding_cost, "incremental_holding_cost")
 
     min_transfer = (
         0 if recipient_shortage == 0
@@ -201,9 +237,10 @@ def evaluate_transfer_economics(
     cap_ok = lane_capacity_units is None or min_transfer <= lane_capacity_units
     stock_feasible = arrives_within_window and cap_ok and donor_spare >= min_transfer
 
-    recovered = min(recipient_shortage, min_transfer) if expected_recovered_units is None else expected_recovered_units
-    if recovered < 0:
-        raise ValueError("expected_recovered_units must be >= 0")
+    if expected_recovered_units is None:
+        recovered = min(recipient_shortage, min_transfer)
+    else:
+        recovered = _require_int(expected_recovered_units, "expected_recovered_units", min_value=0)
     recovered = min(recovered, recipient_shortage)
     excess = max(0, min_transfer - recovered)
 
@@ -275,3 +312,114 @@ def evaluate_transfer_economics(
         missing_cost_inputs=missing,
         note=note,
     )
+
+
+def summarize_paired_deltas(
+    proposed_draws: Sequence[float] | np.ndarray,
+    hold_draws: Sequence[float] | np.ndarray,
+    *,
+    additional_incremental_costs: float = 0.0,
+    break_even_eps: float = 1e-9,
+) -> dict[str, object]:
+    """Compute paired incremental contribution statistics (never difference of marginal medians).
+
+    For each paired draw i:
+        delta_i = proposed_draws[i] - hold_draws[i] - additional_incremental_costs
+
+    Downside metrics:
+    - expected_downside_contribution: E[min(delta_i, 0)] over all draws
+    - conditional_mean_loss: E[delta_i | delta_i < -break_even_eps] (None if no loss draws)
+    """
+    prop = np.asarray(proposed_draws, dtype=float)
+    hold = np.asarray(hold_draws, dtype=float)
+    if prop.ndim != 1 or hold.ndim != 1 or prop.shape != hold.shape or prop.size == 0:
+        raise ValueError("proposed_draws and hold_draws must be non-empty 1D arrays of equal length")
+    if not np.all(np.isfinite(prop)) or not np.all(np.isfinite(hold)):
+        raise ValueError("simulation draws must be finite")
+    if not math.isfinite(additional_incremental_costs) or additional_incremental_costs < 0:
+        raise ValueError("additional_incremental_costs must be finite and >= 0")
+
+    delta = prop - hold - float(additional_incremental_costs)
+    n = float(delta.size)
+    pos_mask = delta > break_even_eps
+    neg_mask = delta < -break_even_eps
+    be_mask = ~(pos_mask | neg_mask)
+
+    p10, p50, p90 = np.percentile(delta, [10, 50, 90])
+    cond_mean_loss = float(delta[neg_mask].mean()) if np.any(neg_mask) else None
+    exp_downside = float(np.minimum(delta, 0.0).mean())
+    diff_of_medians = float(np.percentile(prop, 50) - np.percentile(hold, 50))
+
+    return {
+        "draws": int(delta.size),
+        "quantile_convention": "numpy_linear_percentile",
+        "mean_delta_gbp": f"{float(delta.mean()):.2f}",
+        "p10_delta_gbp": f"{float(p10):.2f}",
+        "p50_delta_gbp": f"{float(p50):.2f}",
+        "p90_delta_gbp": f"{float(p90):.2f}",
+        "diff_of_marginal_medians_gbp": f"{diff_of_medians:.2f}",
+        "prob_positive": round(float(pos_mask.sum()) / n, 6),
+        "prob_negative": round(float(neg_mask.sum()) / n, 6),
+        "prob_break_even": round(float(be_mask.sum()) / n, 6),
+        "conditional_mean_loss_gbp": f"{cond_mean_loss:.2f}" if cond_mean_loss is not None else None,
+        "expected_downside_contribution_gbp": f"{exp_downside:.2f}",
+        "estimate_kind": "MODEL_BASED_SIMULATION_ESTIMATE",
+    }
+
+
+def simulate_paired_option_delta(
+    *,
+    our_price: Decimal,
+    our_pack: Decimal,
+    proposed_price: Decimal,
+    cost: Decimal,
+    baseline_units_per_day: float,
+    elasticity_mean: float,
+    elasticity_sd: float,
+    horizon_days: int = 28,
+    draws: int = 1000,
+    seed: int = 42,
+    halo_margin_per_extra_unit: Decimal = Decimal("0"),
+    hold_weekly_erosion_pct: Decimal = Decimal("0"),
+    additional_incremental_costs: Decimal = Decimal("0"),
+    has_undercut: bool = True,
+) -> dict[str, object]:
+    """Reproduce the competitive CRN elasticity draw sequence for paired HOLD vs option deltas."""
+    _require_non_negative_cost(additional_incremental_costs, "additional_incremental_costs")
+    op = _require_finite(our_price, "our_price")
+    pp = _require_finite(proposed_price, "proposed_price")
+    uc = _require_non_negative_cost(cost, "cost")
+    assert uc is not None
+    halo = _require_non_negative_cost(halo_margin_per_extra_unit, "halo_margin_per_extra_unit")
+    assert halo is not None
+    erosion = _require_finite(hold_weekly_erosion_pct, "hold_weekly_erosion_pct")
+    if op <= 0 or pp <= 0:
+        raise ValueError("our_price and proposed_price must be > 0")
+    if our_pack <= 0 or not our_pack.is_finite():
+        raise ValueError("our_pack must be positive finite")
+
+    rng = np.random.default_rng(seed)
+    elasticity = np.minimum(rng.normal(elasticity_mean, elasticity_sd, draws), -0.1)
+    base_units = baseline_units_per_day * horizon_days
+    if has_undercut and erosion > 0:
+        hold_factor = float(np.power(1.0 - float(erosion) / 100.0, np.arange(horizon_days) / 7.0).sum())
+        hold_units = np.full(draws, baseline_units_per_day * hold_factor)
+    else:
+        hold_units = np.full(draws, base_units)
+
+    if pp == op:
+        prop_units = hold_units
+    else:
+        prop_units = base_units * (float(pp) / float(op)) ** elasticity
+
+    hold_total = hold_units * float(op - uc)
+    prop_total = prop_units * float(pp - uc) + (prop_units - hold_units) * float(halo)
+    summary = summarize_paired_deltas(
+        prop_total,
+        hold_total,
+        additional_incremental_costs=float(additional_incremental_costs),
+    )
+    summary["seed"] = int(seed)
+    summary["horizon_days"] = int(horizon_days)
+    summary["currency"] = "GBP"
+    return summary

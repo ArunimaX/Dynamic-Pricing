@@ -99,3 +99,14 @@ Promothesh Chatterjee is temporarily responsible for all project workstreams (da
 |---|---|---|---|
 | BV-01 | Receipt revisions overwrote planning ETA/DELAYED status | Forward migration `009_inventory_planning_separation.sql` (`revision_kind`), `inv-engine@1.3.0`, `test_phase2a_bv_planning_and_reads.py` | VERIFIED |
 | BV-02 | Receipt-only legacy shipments lacked quarantine in horizon projection | `LEGACY_SHIPMENT_NO_INITIAL_REVISION` (`WARNING`), `3d/7d/14d=0` | VERIFIED |
+
+## Phase 2A-M1 Pre-Merge Corrective Additions
+
+| ID | Description | Resolution | Permanent Test | Status | Interim Owner |
+|---|---|---|---|---|---|
+| M1-01 | Populated `008→009` upgrade blocked by `trg_inv_eta_rev_append_only` (`P0001`) | Transactional `ACCESS EXCLUSIVE` single-trigger compat wrapper in `db/migrate.py`; migrations `001`–`009` unchanged | `test_m1_01_populated_008_to_009_upgrade_and_immutability`, `test_m1_01_injected_failure_rolls_back_atomically` | VERIFIED | Promothesh Chatterjee |
+| M1-02 | Legacy null `eta_revision_id` receipt link could inherit `PLANNING` default | Quarantine with `LEGACY_AMBIGUOUS_RECEIPT_PROVENANCE` (`WARNING`), `3d/7d/14d=0` | `test_m1_02_null_eta_link_without_initial_plan_is_quarantined` | VERIFIED | Promothesh Chatterjee |
+| M1-03 | Negative ordinary freight cost produced fake `FINANCIALLY_PROFITABLE` | Strict finite non-negative ordinary cost validation + int/bool/currency checks | `test_m1_03_negative_ordinary_costs_and_bad_types_rejected` | VERIFIED | Promothesh Chatterjee |
+| M1-04 | `INV-S5` report used `OIL-001` instead of authoritative `SNK-004` | Derived directly from `build_scenario_packs()["INV-S5"]` with both donors | `test_m1_04_inv_s5_uses_authoritative_snk_004` | VERIFIED | Promothesh Chatterjee |
+| M1-05 | Difference of marginal medians confused with median of paired deltas | Added `summarize_paired_deltas` & `simulate_paired_option_delta` (CRN) | `test_m1_05_paired_median_differs_from_diff_of_medians` | VERIFIED | Promothesh Chatterjee |
+| M1-06 | Missing halo reconciliation, joint elasticity sweep, `OIL-006` boundaries, `OIL-002` 2dp, readiness | Implemented in `scripts/commercial_validation.py` | Determinism verified (`JSON`/`MD`) | VERIFIED | Promothesh Chatterjee |
