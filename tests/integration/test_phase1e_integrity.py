@@ -627,7 +627,7 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
     # Apply only 001 and 002 on a clean reset, insert v1 history, then run migrate() to apply 003
     eng = get_engine(seeded_db)
     with eng.begin() as conn:
-        for schema in ["inventory", "llm", "audit", "decisions", "recs", "facts", "core"]:
+        for schema in ["events", "inventory", "llm", "audit", "decisions", "recs", "facts", "core"]:
             conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
         conn.execute(text("DROP TABLE IF EXISTS public.schema_migrations"))
         conn.execute(text("CREATE TABLE public.schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"))
@@ -673,6 +673,9 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
         "007_inventory_temporal_integrity.sql",
         "008_inventory_receipt_evidence.sql",
         "009_inventory_planning_separation.sql",
+        "010_event_outbox.sql",
+        "011_event_projections.sql",
+        "012_event_ordering_and_world_isolation.sql",
     ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid

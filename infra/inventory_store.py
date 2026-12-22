@@ -17,9 +17,17 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import Connection, Engine, text
+
+from contracts.events import (
+    EventEnvelope,
+    InventoryReceiptRecordedPayload,
+    InventoryReservationChangedPayload,
+    InventorySnapshotCreatedPayload,
+)
+from infra.events import publish_event
 
 from contracts.inventory import (
     InboundEtaRevision,
@@ -276,6 +284,29 @@ def insert_reservations(conn: Connection, reservations: Sequence[StockReservatio
             "scenario_id": r.scenario_id,
         }).scalar()
         if row is not None:
+            publish_event(conn, EventEnvelope(
+                event_id=uuid5(NAMESPACE_URL, f"uc4:inv:res:{r.reservation_id}:CREATE:{r.status}"),
+                event_type="inventory.reservation.changed.v1",
+                producer="service:inventory",
+                aggregate_type="reservation",
+                aggregate_id=str(r.reservation_id),
+                occurred_at=r.created_at,
+                available_at=r.available_at,
+                correlation_id=r.reservation_id,
+                idempotency_key=f"res:{r.reservation_id}:CREATE:{r.status}",
+                world_version=r.world_version,
+                scenario_id=r.scenario_id,
+                scope_key=f"sku={r.sku}|loc={r.location_id}",
+                payload=InventoryReservationChangedPayload(
+                    reservation_id=r.reservation_id,
+                    sku=r.sku,
+                    location_id=r.location_id,
+                    quantity=r.quantity,
+                    previous_status=None,
+                    new_status=str(r.status),  # type: ignore[arg-type]
+                    source_ref=r.source_ref,
+                ),
+            ))
             inserted += 1
         else:
             _verify_reservation_matches(conn, r)
@@ -291,10 +322,28 @@ def transition_reservation(
     event_at: datetime,
     available_at: datetime | None = None,
 ) -> None:
-    """Transition an ACTIVE reservation to RELEASED, CONSUMED, or EXPIRED."""
+    """Transition an ACTIVE reservation to RELEASED, CONSUMED, or EXPIRED atomically with event."""
+    if new_status not in (ReservationStatus.RELEASED, ReservationStatus.CONSUMED, ReservationStatus.EXPIRED):
+        raise ValueError(f"cannot transition reservation to {new_status}")
     avail = available_at or event_at
+
+    cur = conn.execute(
+        text("""
+            SELECT status, sku, location_id, quantity, source_ref, world_version, scenario_id
+            FROM inventory.reservation
+            WHERE reservation_id = :rid
+            FOR UPDATE
+        """),
+        {"rid": reservation_id},
+    ).mappings().first()
+    if cur is None:
+        raise LookupError(f"reservation {reservation_id} not found")
+    prev_status = str(cur["status"])
+    if prev_status == str(new_status):
+        return
+
     if new_status == ReservationStatus.RELEASED:
-        res = conn.execute(
+        conn.execute(
             text("""
                 UPDATE inventory.reservation
                 SET status = 'RELEASED', released_at = :ev, released_available_at = :av
@@ -303,7 +352,7 @@ def transition_reservation(
             {"rid": reservation_id, "ev": event_at, "av": avail},
         )
     elif new_status == ReservationStatus.CONSUMED:
-        res = conn.execute(
+        conn.execute(
             text("""
                 UPDATE inventory.reservation
                 SET status = 'CONSUMED', consumed_at = :ev, consumed_available_at = :av
@@ -312,14 +361,34 @@ def transition_reservation(
             {"rid": reservation_id, "ev": event_at, "av": avail},
         )
     elif new_status == ReservationStatus.EXPIRED:
-        res = conn.execute(
+        conn.execute(
             text("UPDATE inventory.reservation SET status = 'EXPIRED' WHERE reservation_id = :rid"),
             {"rid": reservation_id},
         )
-    else:
-        raise ValueError(f"cannot transition reservation to {new_status}")
-    if res.rowcount != 1:
-        raise LookupError(f"reservation {reservation_id} not found")
+
+    publish_event(conn, EventEnvelope(
+        event_id=uuid5(NAMESPACE_URL, f"uc4:inv:res:{reservation_id}:{prev_status}:{new_status}"),
+        event_type="inventory.reservation.changed.v1",
+        producer="service:inventory",
+        aggregate_type="reservation",
+        aggregate_id=str(reservation_id),
+        occurred_at=event_at,
+        available_at=avail,
+        correlation_id=reservation_id,
+        idempotency_key=f"res:{reservation_id}:{prev_status}:{new_status}",
+        world_version=cur["world_version"],
+        scenario_id=cur["scenario_id"],
+        scope_key=f"sku={cur['sku']}|loc={cur['location_id']}",
+        payload=InventoryReservationChangedPayload(
+            reservation_id=reservation_id,
+            sku=cur["sku"],
+            location_id=cur["location_id"],
+            quantity=int(cur["quantity"]),
+            previous_status=prev_status,
+            new_status=str(new_status),  # type: ignore[arg-type]
+            source_ref=cur["source_ref"],
+        ),
+    ))
 
 
 def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
@@ -614,6 +683,29 @@ def record_inbound_receipt(
         """),
         {"sid": shipment_id, "total": new_total, "status": str(new_status), "arr": actual_arr},
     )
+    publish_event(conn, EventEnvelope(
+        event_id=uuid5(NAMESPACE_URL, f"uc4:inv:rcpt:{movement.movement_id}"),
+        event_type="inventory.receipt.recorded.v1",
+        producer="service:inventory",
+        aggregate_type="shipment",
+        aggregate_id=str(shipment_id),
+        occurred_at=movement.event_time,
+        available_at=movement.available_at,
+        correlation_id=shipment_id,
+        idempotency_key=f"rcpt:{movement.movement_id}",
+        world_version=movement.world_version,
+        scenario_id=movement.scenario_id,
+        scope_key=f"sku={movement.sku}|loc={movement.location_id}",
+        payload=InventoryReceiptRecordedPayload(
+            shipment_id=shipment_id,
+            movement_id=movement.movement_id,
+            eta_revision_id=eta_revision_id,
+            sku=movement.sku,
+            destination_location_id=movement.location_id,
+            received_qty=movement.quantity,
+            source_ref=movement.source_ref,
+        ),
+    ))
     return new_total
 
 
@@ -666,6 +758,32 @@ def persist_snapshot(conn: Connection, snap: InventorySnapshot) -> bool:
         },
     ).scalar()
     if row is not None:
+        publish_event(conn, EventEnvelope(
+            event_id=uuid5(NAMESPACE_URL, f"uc4:inv:snap:{snap.snapshot_id}"),
+            event_type="inventory.snapshot.created.v1",
+            producer="engine:inventory",
+            aggregate_type="inventory_snapshot",
+            aggregate_id=f"{snap.sku}@{snap.location_id}",
+            occurred_at=snap.business_cutoff,
+            available_at=snap.knowledge_cutoff,
+            correlation_id=uuid5(NAMESPACE_URL, f"uc4:inv:snap-corr:{snap.snapshot_id}"),
+            idempotency_key=f"snap:{snap.snapshot_id}",
+            world_version=snap.world_version,
+            scenario_id=snap.scenario_id,
+            scope_key=f"sku={snap.sku}|loc={snap.location_id}",
+            evidence_fingerprint=snap.evidence_fingerprint,
+            payload=InventorySnapshotCreatedPayload(
+                snapshot_id=str(snap.snapshot_id),
+                sku=snap.sku,
+                location_id=snap.location_id,
+                physical_stock=snap.physical_stock,
+                reserved_stock=snap.reserved_stock,
+                commercially_available=snap.commercially_available,
+                dq_status=str(snap.data_quality_status),  # type: ignore[arg-type]
+                calculation_version=snap.calculation_version,
+                evidence_fingerprint=snap.evidence_fingerprint,
+            ),
+        ))
         return True
     existing = conn.execute(
         text("""

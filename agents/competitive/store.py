@@ -10,16 +10,19 @@ Phase 1E-A1 guarantees:
   or input quarantined, or newer market date arrived) records durable invalidation and
   an audit entry even when no replacement candidate is emitted.
 """
+from decimal import Decimal
 import hashlib
 import json
-from datetime import date
+from datetime import UTC, date, datetime, time
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import Engine, text
 
 from contracts import Recommendation
+from contracts.events import CompetitiveRecommendationCreatedPayload, EventEnvelope
 from infra import audit
+from infra.events import publish_event
 
 INSERT_REC = text("""
 INSERT INTO recs.recommendation
@@ -261,6 +264,36 @@ def save(
                                   "policy_sha256": policy_sha,
                                   "cycle_data_fingerprint": cycle_fp,
                                   "recommendation_evidence_fingerprint": rec_ev_fp})
+            occ = datetime.combine(r.as_of_date, time.min, tzinfo=UTC)
+            if policy_sha and rec_ev_fp and c_checksum:
+                publish_event(conn, EventEnvelope(
+                    event_id=uuid5(NAMESPACE_URL, f"uc4:competitive:rec:{r.id}"),
+                    event_type="competitive.recommendation.created.v1",
+                    producer=actor,
+                    aggregate_type="recommendation",
+                    aggregate_id=r.scope_key,
+                    occurred_at=occ,
+                    available_at=occ,
+                    correlation_id=r.cycle_id,
+                    idempotency_key=f"rec:{r.id}",
+                    scenario_id="baseline",
+                    scope_key=r.scope_key,
+                    evidence_fingerprint=rec_ev_fp,
+                    payload=CompetitiveRecommendationCreatedPayload(
+                        recommendation_id=r.id,
+                        cycle_id=r.cycle_id,
+                        sku=str(r.scope.get("sku", "")),
+                        competitor_id=str(r.scope.get("competitor_id", "")),
+                        action=str(r.proposal["recommended_option"]),
+                        current_price=Decimal(str(r.proposal["current_price"])),
+                        proposed_price=Decimal(str(r.proposal["new_price"])),
+                        currency="GBP",
+                        policy_version=str(r.proposal.get("policy_version", "unknown")),
+                        policy_sha256=policy_sha,
+                        recommendation_evidence_fingerprint=rec_ev_fp,
+                        content_checksum=c_checksum,
+                    ),
+                ))
             emitted.append(str(r.id))
 
         # Reconcile stale PENDING recommendations whose evidence no longer qualifies, winner changed,

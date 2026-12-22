@@ -14,7 +14,7 @@ from infra.db import get_engine
 from infra.settings import get_settings
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-APP_SCHEMAS = ["inventory", "llm", "audit", "decisions", "recs", "facts", "core"]
+APP_SCHEMAS = ["events", "inventory", "llm", "audit", "decisions", "recs", "facts", "core"]
 
 
 def _apply_009_with_append_only_compat(conn, sql_text: str) -> None:
