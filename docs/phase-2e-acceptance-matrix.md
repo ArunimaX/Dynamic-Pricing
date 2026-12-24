@@ -1,18 +1,18 @@
-# Phase 2E Acceptance & Traceability Matrix
+# Phase 2E / 2E-F Acceptance & Traceability Matrix
 
 | Req ID | Description | Implementation | Test / Command | Status |
 |---|---|---|---|---|
-| R01 | Authoritative donor availability & HTTP lock | `infra/inventory_recommendation_store.py` | `test_2e0c_http_concurrent_donor_approvals_enforce_server_side_capacity` | IMPLEMENTED_AND_VERIFIED |
-| R02 | Inventory Agent CLI & workflow | `agents/inventory/graph.py`, `__main__.py` | `python -m agents.inventory --as-of 2026-11-29 --dry-run` | PARTIALLY_IMPLEMENTED (CLI uses example scope; live DB evidence loader queued) |
-| R03 | Inventory event publication | `contracts/events.py`, `infra/inventory_recommendation_store.py` | `test_inventory_agent_e2e_persistence_approval_audit_and_no_stock_moved` | PARTIALLY_IMPLEMENTED (event publication verified; registered worker consumer queued) |
+| R01 / F04 | Authoritative donor availability (ledger/snapshot minus active reservations), fail-closed on missing evidence & HTTP advisory lock | `infra/inventory_recommendation_store.py` (`resolve_donor_available_qty`) | `test_2e0c_http_concurrent_donor_approvals_enforce_server_side_capacity`, `test_f04_missing_donor_evidence_fails_closed` | IMPLEMENTED_AND_VERIFIED |
+| R02 / F06 | Inventory Agent DB-backed evidence loader & CLI (`--persist` / honest missing-evidence outcome) | `agents/inventory/data.py`, `agents/inventory/__main__.py` | `test_f06_f07_f08_event_driven_db_backed_agent_consumers` | IMPLEMENTED_AND_VERIFIED |
+| R03 / F08 | Inventory Agent registered Phase 2B event consumer (`inventory_allocation_agent.v1`) | `agents/inventory/consumer.py` | `scripts.run_multi_agent_acceptance --as-of 2026-11-29` (`worker_pass_1: 20 succeeded, 0 retry_wait`), `test_f06_f07_f08_event_driven_db_backed_agent_consumers` | IMPLEMENTED_AND_VERIFIED |
 | R04 | Replenishment & combined actions | `engines/replenishment.py`, `engines/allocation.py` | `test_phase2c_inventory_risk_and_replenishment.py`, `test_inv_s5_scenario_a_and_b_exact_arithmetic` | IMPLEMENTED_AND_VERIFIED |
-| R05 | Commercial evidence consolidation | `agents/commercial/graph.py`, `infra/commercial_decision_store.py` | `test_commercial_agent_e2e_persistence_api_approval_and_audit` | IMPLEMENTED_AND_VERIFIED |
-| R06 | Commercial event publication | `contracts/events.py`, `infra/commercial_decision_store.py` | `test_commercial_agent_e2e_persistence_api_approval_and_audit` | PARTIALLY_IMPLEMENTED (publication verified; registered consumer queued) |
-| R07 | Commercial financial correctness | `engines/commercial_decision.py` | `test_r07_hand_calculated_commercial_fixtures_and_policy_branches` | IMPLEMENTED_AND_VERIFIED |
-| R08 | Multi-agent approval integrity | `infra/inventory_recommendation_store.py`, `infra/commercial_decision_store.py` | `test_2e0c_http_concurrent_donor_approvals_enforce_server_side_capacity` | IMPLEMENTED_AND_VERIFIED |
-| R09 | Recommendation lifecycle & audit | `db/migrations/014`–`016`, `infra/*_store.py` | `test_commercial_agent_e2e_persistence_api_approval_and_audit` | IMPLEMENTED_AND_VERIFIED |
-| R10 | Forecast weekday-balanced benchmark | `scripts/backtest_forecasts.py` | `python -m scripts.backtest_forecasts --seed 42 --days 730` | IMPLEMENTED_AND_VERIFIED |
+| R05 / F07 | Commercial Agent scoped DB-backed specialist evidence loader & CLI | `agents/commercial/data.py`, `agents/commercial/__main__.py` | `test_f06_f07_f08_event_driven_db_backed_agent_consumers` | IMPLEMENTED_AND_VERIFIED |
+| R06 / F08 | Commercial Agent registered Phase 2B event consumer (`commercial_decision_agent.v1`) & escalation aggregate fix (`commercial_escalation`) | `agents/commercial/consumer.py`, `infra/commercial_decision_store.py` | `scripts.run_multi_agent_acceptance --as-of 2026-11-29` (`worker_pass_2: 19 succeeded, 0 retry_wait, 39 receipts`) | IMPLEMENTED_AND_VERIFIED |
+| R07 / F01-F03 | Commercial financial correctness: unfavorable/uncertain never beat HOLD; full zero-halo counterfactual reevaluation | `engines/commercial_decision.py`, `agents/commercial/graph.py` | `test_f01_f02_f03_commercial_correctness_and_halo_reversal` | IMPLEMENTED_AND_VERIFIED |
+| R08 / F05 | Multi-agent approval integrity & director-only authority on escalated approvals (`403` for `pricing_manager`, `200` for `category_director`) | `infra/auth.py`, `infra/commercial_decision_store.py`, `api/main.py` | `test_commercial_agent_e2e_persistence_api_approval_and_audit` | IMPLEMENTED_AND_VERIFIED |
+| R09 / F11 | Recommendation lifecycle, supersession helper, specialist-ref & policy-bound fingerprints, and hash-chained audit | `agents/commercial/graph.py`, `infra/commercial_decision_store.py` | `test_commercial_agent_e2e_persistence_api_approval_and_audit` | IMPLEMENTED_AND_VERIFIED |
+| R10 / F12 | Forecast benchmark with frozen 28-day holdout including Ridge A/B/C & cumulative metrics | `scripts/backtest_forecasts.py` | `python -m scripts.backtest_forecasts --seed 101 --days 180 --holdout-days 28` | IMPLEMENTED_AND_VERIFIED |
 | R11 | Complete 10-route Commercial API | `api/main.py` | `test_commercial_agent_e2e_persistence_api_approval_and_audit` | IMPLEMENTED_AND_VERIFIED |
-| R12 | End-to-end 3-agent acceptance runner | `scripts/run_multi_agent_acceptance.py` | `python -m scripts.run_multi_agent_acceptance --as-of 2026-11-29` | IMPLEMENTED_AND_VERIFIED |
-| R13 | Migration & concurrency safety | `014`–`016`, `pg_advisory_xact_lock` | `db.migrate` idempotency + 2-thread HTTP test | IMPLEMENTED_AND_VERIFIED |
-| R14 | Regression & hosted CI | `.github/workflows/ci.yml` | Full pytest suite + hosted GitHub Actions | IMPLEMENTED_AND_VERIFIED |
+| R12 / F09-F10 | End-to-end event-driven 3-agent acceptance runner with SHA-256 `stock_snapshot` & `our_price` immutability checks | `scripts/run_multi_agent_acceptance.py` | `python -m scripts.run_multi_agent_acceptance --as-of 2026-11-29` | IMPLEMENTED_AND_VERIFIED |
+| R13 | Migration & concurrency safety | `001`–`016`, `pg_advisory_xact_lock` | `db.migrate` idempotency + 2-thread HTTP concurrency test | IMPLEMENTED_AND_VERIFIED |
+| R14 | Regression & hosted CI | `.github/workflows/ci.yml` | Full pytest suite + `ui/cockpit` build + hosted GitHub Actions | IMPLEMENTED_AND_VERIFIED |

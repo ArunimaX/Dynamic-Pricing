@@ -473,6 +473,8 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             )
         except commercial_decision_store.CommercialRecNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
+        except commercial_decision_store.CommercialAuthorityError as exc:
+            raise HTTPException(403, str(exc)) from exc
         except commercial_decision_store.CommercialRiskAckRequired as exc:
             raise HTTPException(422, str(exc)) from exc
         except commercial_decision_store.CommercialRecConflict as exc:

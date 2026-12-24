@@ -29,6 +29,10 @@ class CommercialRiskAckRequired(ValueError):
     pass
 
 
+class CommercialAuthorityError(PermissionError):
+    pass
+
+
 def persist_agent_run(
     conn: Connection,
     *,
@@ -52,6 +56,30 @@ def persist_agent_run(
         "rid": run_id, "av": agent_version, "wv": world_version, "sc": scenario_id,
         "od": origin_date, "st": status, "rc": recommendation_count, "pv": policy_version,
     })
+
+
+def supersede_pending_recommendations(
+    conn: Connection,
+    *,
+    world_version: str,
+    scenario_id: str,
+    sku: str,
+    location_scope: str,
+    exclude_recommendation_id: UUID,
+) -> int:
+    """Mark older PENDING commercial recommendations for the same scope as SUPERSEDED (F11)."""
+    res = conn.execute(text("""
+        UPDATE commercial.recommendation
+        SET status = 'SUPERSEDED'
+        WHERE world_version = :wv AND scenario_id = :sc
+          AND sku = :sku AND location_scope = :loc
+          AND status = 'PENDING'
+          AND recommendation_id <> :excl
+    """), {
+        "wv": world_version, "sc": scenario_id, "sku": sku,
+        "loc": location_scope, "excl": exclude_recommendation_id,
+    })
+    return int(res.rowcount or 0)
 
 
 def persist_recommendation(
@@ -162,7 +190,7 @@ def persist_recommendation(
                 event_id=uuid4(),
                 event_type="commercial.escalation_required.v1",
                 producer=rec.agent_id,
-                aggregate_type="commercial_recommendation",
+                aggregate_type="commercial_escalation",
                 aggregate_id=str(rec.recommendation_id),
                 aggregate_version=1,
                 occurred_at=now,
@@ -207,6 +235,11 @@ def decide_recommendation(
             raise CommercialRecConflict("recommendation has expired")
         if shown_checksum != row["content_checksum"]:
             raise CommercialRecConflict("shown_checksum does not match current recommendation checksum")
+        # Phase 2E-F (F05): enforce director-only authority on escalated approvals server-side
+        if outcome == "APPROVED" and row["escalation_required"] and actor_role != "category_director":
+            raise CommercialAuthorityError(
+                f"escalated recommendation requires category_director role (got {actor_role!r})"
+            )
         if (
             outcome == "APPROVED"
             and (row["assumption_sensitive"] or row["financial_status"] == "INSUFFICIENT_FINANCIAL_EVIDENCE")

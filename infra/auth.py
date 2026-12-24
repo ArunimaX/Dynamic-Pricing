@@ -30,6 +30,12 @@ DEMO_PRINCIPALS: dict[str, Principal] = {
         allowed_categories=None,
         simulated=True,
     ),
+    "demo.category.director": Principal(
+        actor_id="simulated:demo.category.director",
+        role="category_director",
+        allowed_categories=None,
+        simulated=True,
+    ),
     "demo.oils.manager": Principal(
         actor_id="simulated:demo.oils.manager",
         role="pricing_manager",

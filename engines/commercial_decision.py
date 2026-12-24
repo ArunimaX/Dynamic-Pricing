@@ -122,30 +122,61 @@ def select_commercial_action(
     *,
     high_value_escalation_gbp: Decimal = Decimal("25.00"),
 ) -> tuple[CommercialAlternative, bool, tuple[str, ...]]:
-    """Select the best admissible commercial alternative (never forces action over HOLD).
+    """Select the best admissible commercial alternative (HOLD remains comparable baseline).
 
-    Returns `(selected_alternative, escalation_required, reason_codes)`.
+    Phase 2E-F (F01/F02):
+    - A financially unfavorable or financially uncertain intervention NEVER wins over HOLD
+      merely because HOLD has a stock shortage.
+    - Returns `(selected_alternative, escalation_required, reason_codes)`.
     """
-    admissible = [a for a in alternatives if a.admissible and a.stock_feasible]
-    if not admissible:
-        hold = next((a for a in alternatives if a.action_type == CommercialActionType.HOLD_CURRENT_PRICE), alternatives[0])
-        return hold, True, ("NO_FULLY_FEASIBLE_ADMISSIBLE_ACTION_ESCALATED",)
-
-    # Prefer FINANCIALLY_BENEFICIAL, then highest net_incremental_impact_low, then HOLD on tie
-    def _rank(a: CommercialAlternative) -> tuple[int, Decimal, int]:
-        fin_rank = (
-            2 if a.financial_status == FinancialStatus.FINANCIALLY_BENEFICIAL
-            else (1 if a.action_type == CommercialActionType.HOLD_CURRENT_PRICE else 0)
+    if not alternatives:
+        raise ValueError("alternatives must not be empty")
+    hold = next(
+        (a for a in alternatives if a.action_type == CommercialActionType.HOLD_CURRENT_PRICE),
+        None,
+    )
+    beneficial_interventions = [
+        a for a in alternatives
+        if a.action_type != CommercialActionType.HOLD_CURRENT_PRICE
+        and a.admissible
+        and a.stock_feasible
+        and a.financial_status == FinancialStatus.FINANCIALLY_BENEFICIAL
+    ]
+    uncertain_or_unfav = [
+        a for a in alternatives
+        if a.action_type != CommercialActionType.HOLD_CURRENT_PRICE
+        and a.admissible
+        and a.stock_feasible
+        and a.financial_status in (
+            FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE,
+            FinancialStatus.FINANCIALLY_UNFAVORABLE,
         )
-        net = a.net_incremental_impact_low if a.net_incremental_impact_low is not None else Decimal("-999999")
-        is_hold = 1 if a.action_type == CommercialActionType.HOLD_CURRENT_PRICE else 0
-        return (fin_rank, net, is_hold)
+    ]
 
-    chosen = sorted(admissible, key=_rank, reverse=True)[0]
+    if not beneficial_interventions:
+        if hold is not None:
+            codes = list(hold.reason_codes)
+            if uncertain_or_unfav:
+                if any(a.financial_status == FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE for a in uncertain_or_unfav):
+                    codes.append("INTERVENTION_INSUFFICIENT_FINANCIAL_EVIDENCE_REVIEW_REQUIRED")
+                if any(a.financial_status == FinancialStatus.FINANCIALLY_UNFAVORABLE for a in uncertain_or_unfav):
+                    codes.append("INTERVENTION_FINANCIALLY_UNFAVORABLE_REVIEW_REQUIRED")
+                return hold, True, tuple(codes)
+            codes.append("NO_FULLY_FEASIBLE_ADMISSIBLE_ACTION_ESCALATED")
+            return hold, True, tuple(codes)
+        return alternatives[0], True, ("NO_FULLY_FEASIBLE_ADMISSIBLE_ACTION_ESCALATED",)
+
+    chosen = sorted(
+        beneficial_interventions,
+        key=lambda a: (
+            a.net_incremental_impact_low if a.net_incremental_impact_low is not None else Decimal("-999999"),
+            a.action_type.value,
+        ),
+        reverse=True,
+    )[0]
     esc = (
         chosen.net_incremental_impact_high is not None
         and abs(chosen.net_incremental_impact_high) >= high_value_escalation_gbp
-        and chosen.action_type != CommercialActionType.HOLD_CURRENT_PRICE
     )
     codes = list(chosen.reason_codes)
     if esc:

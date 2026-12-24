@@ -174,3 +174,65 @@ def test_r07_hand_calculated_commercial_fixtures_and_policy_branches():
     # All inadmissible -> escalates back to HOLD
     chosen_inadm, esc_inadm, codes_inadm = select_commercial_action([low_margin])
     assert esc_inadm is True and "NO_FULLY_FEASIBLE_ADMISSIBLE_ACTION_ESCALATED" in codes_inadm
+
+
+def test_f01_f02_f03_commercial_correctness_and_halo_reversal():
+    # F01: HOLD has stock shortage (dem=100, avail=80, price=10, cost=6 -> fulfilled=80, contrib=320)
+    # MATCH_WITH_TRANSFER is stock-feasible (dem=125, avail=130, price=9, cost=6 -> contrib=375, delta=+55, transfer=100 -> net=-45)
+    # Unfavorable intervention MUST NOT beat HOLD merely because HOLD has a stock shortage.
+    hold_short = evaluate_commercial_alternative(
+        action_type=CommercialActionType.HOLD_CURRENT_PRICE,
+        price=Decimal("10.00"), unit_cost=Decimal("6.00"),
+        expected_demand_units=100, available_inventory_units=80,
+        hold_product_contribution=Decimal("320.00"),
+    )
+    match_unfav = evaluate_commercial_alternative(
+        action_type=CommercialActionType.MATCH_WITH_TRANSFER,
+        price=Decimal("9.00"), unit_cost=Decimal("6.00"),
+        expected_demand_units=125, available_inventory_units=130,
+        hold_product_contribution=Decimal("320.00"),
+        transfer_cost_low=Decimal("100.00"), transfer_cost_high=Decimal("100.00"),
+        requires_transfer_cost=True,
+    )
+    assert hold_short.stock_feasible is False
+    assert match_unfav.stock_feasible is True
+    assert match_unfav.net_incremental_impact_low == Decimal("-45.00")
+    assert match_unfav.financial_status == FinancialStatus.FINANCIALLY_UNFAVORABLE
+    c_f01, e_f01, codes_f01 = select_commercial_action([hold_short, match_unfav])
+    assert c_f01.action_type == CommercialActionType.HOLD_CURRENT_PRICE
+    assert e_f01 is True
+    assert "INTERVENTION_FINANCIALLY_UNFAVORABLE_REVIEW_REQUIRED" in codes_f01
+
+    # F02: Missing transfer cost -> INSUFFICIENT_FINANCIAL_EVIDENCE MUST NOT beat HOLD
+    match_missing_cost = evaluate_commercial_alternative(
+        action_type=CommercialActionType.MATCH_WITH_TRANSFER,
+        price=Decimal("9.00"), unit_cost=Decimal("6.00"),
+        expected_demand_units=125, available_inventory_units=130,
+        hold_product_contribution=Decimal("320.00"),
+        transfer_cost_low=None, transfer_cost_high=None,
+        requires_transfer_cost=True,
+    )
+    assert match_missing_cost.financial_status == FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
+    c_f02, e_f02, codes_f02 = select_commercial_action([hold_short, match_missing_cost])
+    assert c_f02.action_type == CommercialActionType.HOLD_CURRENT_PRICE
+    assert e_f02 is True
+    assert "INTERVENTION_INSUFFICIENT_FINANCIAL_EVIDENCE_REVIEW_REQUIRED" in codes_f02
+
+    # Empty alternatives rejected
+    with pytest.raises(ValueError, match="must not be empty"):
+        select_commercial_action([])
+
+    # F03: Halo reversal via FULL counterfactual reevaluation in Commercial Agent
+    # SNK-004: 2.00->1.80, cost=1.20, hold=85, match=125, avail=90, transfer=40, cost=4.80..12.80, halo=0.30
+    st = run_commercial_agent(
+        sku="SNK-004", category="snacks", world_version="w1-44d77103e6",
+        origin_date=date(2026, 11, 29),
+        current_price=Decimal("2.00"), match_price=Decimal("1.80"), unit_cost=Decimal("1.20"),
+        hold_demand=85, match_demand=125, available_inventory=90,
+        transfer_qty=40, transfer_cost_low=Decimal("4.80"), transfer_cost_high=Decimal("12.80"),
+        kvi_halo_margin_per_extra_unit=Decimal("0.30"),
+    )
+    rec = st["recommendation"]
+    assert rec.selected_action == CommercialActionType.MATCH_WITH_TRANSFER
+    assert rec.assumption_sensitive is True
+    assert "HALO_ASSUMPTION_DECISION_REVERSAL" in rec.reason_codes

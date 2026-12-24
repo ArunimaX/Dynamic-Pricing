@@ -125,25 +125,54 @@ def run_benchmark(seed: int = 42, days: int = 730, holdout_days: int = 28) -> di
             ],
         }
 
-    # Isolated final 28-day holdout evaluation (frozen selection!)
+    # Isolated final 28-day holdout evaluation (frozen selection + Ridge A/B/C per F12!)
     holdout_df = pd.DataFrame([
         {"sku": o.sku, "store_id": o.store_id, "d": o.business_date, "y": float(o.observed_sales_units)}
         for o in panel if o.business_date >= holdout_start and o.observed_sales_units is not None
     ]).sort_values(["sku", "store_id", "d"])
-    holdout_metrics = {}
+    holdout_metrics: dict[str, dict[str, object]] = {}
     for model_id in ("seasonal_naive", "sba", "ses"):
         acts_h, preds_h = [], []
+        cum_acts, cum_preds = [], []
         for k, g in holdout_df.groupby(["sku", "store_id"], sort=True):
             hist = series_map[k]
             y_h = g["y"].to_numpy()
             pf = STAT_MODELS[model_id](hist, y_h.size)
             acts_h.extend(y_h.tolist())
             preds_h.extend(pf.tolist())
-        sm = compute_metrics(model_id=model_id, horizon_days=28, actual=np.asarray(acts_h), forecast=np.asarray(preds_h))
+            cum_acts.append(float(np.sum(y_h)))
+            cum_preds.append(float(np.sum(pf)))
+        sm = compute_metrics(model_id=model_id, horizon_days=holdout_days, actual=np.asarray(acts_h), forecast=np.asarray(preds_h))
+        sm_cum = compute_metrics(model_id=model_id, horizon_days=holdout_days, actual=np.asarray(cum_acts), forecast=np.asarray(cum_preds))
         holdout_metrics[model_id] = {
             "mae": round(sm.mae, 4), "rmse": round(sm.rmse, 4),
             "wape": round(sm.wape, 5), "bias": round(sm.bias, 5), "n_eval": sm.n_obs,
+            "cumulative_wape": round(sm_cum.wape, 5) if sm_cum.wape is not None else None,
+            "cumulative_bias": round(sm_cum.bias, 5) if sm_cum.bias is not None else None,
         }
+
+    # Evaluate Ridge profiles A/B/C on the exact same frozen 28-day holdout using horizon-14 refit
+    full_sales_lookup = {
+        (o.sku, o.store_id, o.business_date): float(o.observed_sales_units)
+        for o in panel if o.observed_sales_units is not None
+    }
+    feat_h = build_feature_frame(panel, horizon_days=1, origin_cutoff=pre_cutoff)
+    feat_h["y"] = [full_sales_lookup.get((r.sku, r.store_id, r.target_date), np.nan) for r in feat_h.itertuples(index=False)]
+    valid_h = feat_h.dropna(subset=["y"])
+    tr_h = valid_h[valid_h["target_date"] < holdout_start]
+    va_h = valid_h[(valid_h["origin_date"] == pre_cutoff) & (valid_h["target_date"] >= holdout_start)]
+    if len(tr_h) >= 100 and len(va_h) > 0:
+        va_h_sorted = va_h.sort_values(["sku", "store_id", "target_date"])
+        y_va = va_h_sorted["y"].to_numpy()
+        for prof in ("A_demand_calendar", "B_demand_calendar_price", "C_full_availability"):
+            rm = fit_ridge(tr_h, tr_h["y"].to_numpy(), profile_name=prof, horizon_days=1, alpha=10.0)
+            p_arr, _ = predict_ridge(rm, va_h_sorted)
+            sm = compute_metrics(model_id=rm.model_id, horizon_days=1, actual=y_va, forecast=p_arr)
+            holdout_metrics[rm.model_id] = {
+                "mae": round(sm.mae, 4), "rmse": round(sm.rmse, 4),
+                "wape": round(sm.wape, 5), "bias": round(sm.bias, 5), "n_eval": sm.n_obs,
+                "eval_note": "1-step frozen holdout origin=pre_cutoff",
+            }
 
     return {
         "world_version": wv,

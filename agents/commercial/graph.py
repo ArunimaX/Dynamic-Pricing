@@ -80,12 +80,17 @@ def _select_and_build_node(state: CommercialAgentState) -> CommercialAgentState:
     chosen, esc, codes = select_commercial_action(alts)
     hold_alt = next(a for a in alts if a.action_type == CommercialActionType.HOLD_CURRENT_PRICE)
 
-    # Check assumption sensitivity (zero halo vs current halo)
+    # Phase 2E-F (F03): FULL counterfactual reevaluation with zero halo!
     assumption_sensitive = False
-    if state.get("kvi_halo_margin_per_extra_unit", Decimal("0")) > Decimal("0") and chosen.action_type != CommercialActionType.HOLD_CURRENT_PRICE:
-        zero_net_hi = (chosen.net_incremental_impact_high or Decimal("0")) - chosen.incremental_halo_margin
-        if zero_net_hi < Decimal("0"):
+    codes_list = list(codes)
+    if state.get("kvi_halo_margin_per_extra_unit", Decimal("0")) > Decimal("0"):
+        cf_state = {**state, "kvi_halo_margin_per_extra_unit": Decimal("0.00")}
+        cf_alts = _evaluate_scenarios_node(cf_state)["alternatives"]
+        cf_chosen, _, _ = select_commercial_action(cf_alts)
+        if cf_chosen.action_type != chosen.action_type:
             assumption_sensitive = True
+            codes_list.append("HALO_ASSUMPTION_DECISION_REVERSAL")
+    codes = tuple(codes_list)
 
     rev_delta = chosen.expected_revenue - hold_alt.expected_revenue
     gm_delta = chosen.incremental_contribution_vs_hold
@@ -101,6 +106,9 @@ def _select_and_build_node(state: CommercialAgentState) -> CommercialAgentState:
         "t_qty": state.get("transfer_qty", 0),
         "t_lo": str(state.get("transfer_cost_low")), "t_hi": str(state.get("transfer_cost_high")),
         "halo": str(state.get("kvi_halo_margin_per_extra_unit", Decimal("0"))),
+        "comp_ref": str(state["competitive_ref_id"]) if state.get("competitive_ref_id") else None,
+        "inv_ref": str(state["inventory_ref_id"]) if state.get("inventory_ref_id") else None,
+        "policy": POLICY_VERSION,
     })
     chk = compute_comm_fp({"ev_fp": ev_fp, "action": chosen.action_type.value})
 

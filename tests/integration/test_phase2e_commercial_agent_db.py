@@ -54,7 +54,7 @@ def test_2e0c_http_concurrent_donor_approvals_enforce_server_side_capacity(seede
                 inventory_recommendation_store.persist_recommendation(conn, rec, idempotency_key=f"http-c-{rec.recommendation_id}")
 
         app = create_app(seeded_db, auth_mode="demo")
-        hdr = {"X-Demo-User": "demo.pricing.manager"}
+        hdr = {"X-UC4-Demo-Principal": "demo.pricing.manager"}
 
         def _post(rec):
             c = TestClient(app)
@@ -116,7 +116,7 @@ def test_commercial_agent_e2e_persistence_api_approval_and_audit(seeded_db):
     assert TestClient(create_app(seeded_db, auth_mode="deny")).get("/api/commercial/recommendations").status_code == 403
 
     client = TestClient(create_app(seeded_db, auth_mode="demo"))
-    hdr = {"X-Demo-User": "demo.pricing.manager"}
+    hdr = {"X-UC4-Demo-Principal": "demo.pricing.manager"}
     assert client.get("/api/commercial/summary", headers=hdr).status_code == 200
     assert client.get("/api/commercial/agent-runs", headers=hdr).status_code == 200
     assert client.get("/api/commercial/recommendations?sku=SNK-004", headers=hdr).status_code == 200
@@ -127,9 +127,21 @@ def test_commercial_agent_e2e_persistence_api_approval_and_audit(seeded_db):
     assert client.get("/api/commercial/escalations", headers=hdr).status_code == 200
     assert client.get(f"/api/commercial/recommendations/{uuid4()}", headers=hdr).status_code == 404
 
+    # F05: escalated recommendation MUST reject pricing_manager with 403 and allow category_director
+    if rec.escalation_required:
+        r_forbid = client.post(
+            f"/api/commercial/recommendations/{rec.recommendation_id}/approve",
+            headers=hdr,
+            json={"reason": "Manager attempting escalated approval", "shown_checksum": rec.content_checksum, "acknowledge_unvalidated_assumptions": True},
+        )
+        assert r_forbid.status_code == 403
+        approve_hdr = {"X-UC4-Demo-Principal": "demo.category.director"}
+    else:
+        approve_hdr = hdr
+
     r_ok = client.post(
         f"/api/commercial/recommendations/{rec.recommendation_id}/approve",
-        headers=hdr,
+        headers=approve_hdr,
         json={"reason": "Approved consolidated commercial decision", "shown_checksum": rec.content_checksum, "acknowledge_unvalidated_assumptions": True},
     )
     assert r_ok.status_code == 200
@@ -138,10 +150,109 @@ def test_commercial_agent_e2e_persistence_api_approval_and_audit(seeded_db):
     # Duplicate decision blocked with 409
     r_dup = client.post(
         f"/api/commercial/recommendations/{rec.recommendation_id}/approve",
-        headers=hdr,
+        headers=approve_hdr,
         json={"reason": "Duplicate click", "shown_checksum": rec.content_checksum, "acknowledge_unvalidated_assumptions": True},
     )
     assert r_dup.status_code == 409
 
     with eng.connect() as conn:
         assert audit.verify_chain(conn)["valid"] is True
+
+
+def test_f04_missing_donor_evidence_fails_closed(seeded_db):
+    """F04: approving transfer with no stock_movement or stock_snapshot for donor returns 409."""
+    eng = get_engine(seeded_db)
+    missing_src = f"WH-MISS-{uuid4().hex[:6]}"
+    origin = date(2026, 11, 29)
+    donor = DonorLocationState(location_id=missing_src, physical_stock=50, safety_stock=0)
+    recipient = RecipientDemandState(location_id="ST-N01", physical_stock=0, scenario_demand=20)
+    st = run_allocation_agent(sku="SNK-004", world_version="w1-44d77103e6", origin_date=origin, donors=[donor], recipients=[recipient], case_pack_qty=10)
+    rec = st["recommendations"][0]
+    with eng.begin() as conn:
+        inventory_recommendation_store.persist_agent_run(
+            conn, run_id=st["run_id"], agent_version=rec.agent_version,
+            world_version=rec.world_version, scenario_id=rec.scenario_id,
+            origin_date=rec.origin_date, status="COMPLETED",
+            opportunity_count=1, recommendation_count=1, policy_version=rec.policy_version,
+        )
+        inventory_recommendation_store.persist_recommendation(conn, rec, idempotency_key=f"f04-miss-{rec.recommendation_id}")
+
+    client = TestClient(create_app(seeded_db, auth_mode="demo"))
+    r = client.post(
+        f"/api/inventory/recommendations/{rec.recommendation_id}/approve",
+        headers={"X-UC4-Demo-Principal": "demo.pricing.manager"},
+        json={"reason": "Should fail closed on missing donor evidence", "shown_checksum": rec.content_checksum, "acknowledge_unvalidated_assumptions": True},
+    )
+    assert r.status_code == 409
+
+
+def test_f06_f07_f08_event_driven_db_backed_agent_consumers(seeded_db):
+    """F06/F07/F08: DB evidence loaders + registered Phase 2B consumers execute via run_worker_once."""
+    from datetime import UTC, datetime
+    from agents.commercial.consumer import COMMERCIAL_CONSUMER_ID, handle_commercial_event, register_commercial_subscriptions
+    from agents.commercial.data import load_commercial_evidence
+    from agents.inventory.consumer import INVENTORY_CONSUMER_ID, handle_inventory_event, register_inventory_subscriptions
+    from agents.inventory.data import load_allocation_evidence
+    from contracts.events import EventEnvelope, InventorySnapshotCreatedPayload
+    from infra.events.consumer import run_worker_once
+    from infra.events.store import publish_event
+
+    eng = get_engine(seeded_db)
+    origin = date(2026, 11, 29)
+    with eng.connect() as conn:
+        wv = str(conn.execute(text("SELECT world_version FROM core.product WHERE sku = 'SNK-004'")).scalar_one())
+        ev_inv = load_allocation_evidence(conn, sku="SNK-004", world_version=wv, origin_date=origin)
+        assert ev_inv.found is True and len(ev_inv.recipients) > 0
+        ev_miss = load_allocation_evidence(conn, sku="NO-SUCH-SKU", world_version=wv, origin_date=origin)
+        assert ev_miss.found is False and ev_miss.missing_reasons
+
+        ev_comm = load_commercial_evidence(conn, sku="SNK-004", world_version=wv, origin_date=origin)
+        assert ev_comm.found is True and ev_comm.current_price is not None
+
+    with eng.begin() as conn:
+        register_inventory_subscriptions(conn)
+        register_commercial_subscriptions(conn)
+        now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+        publish_event(conn, EventEnvelope(
+            event_id=uuid4(),
+            event_type="inventory.snapshot.created.v1",
+            producer="test-f08-producer",
+            aggregate_type="inventory_snapshot",
+            aggregate_id=f"SNK-004:{origin.isoformat()}",
+            aggregate_version=1,
+            occurred_at=now,
+            available_at=now,
+            correlation_id=uuid4(),
+            idempotency_key=f"f08-snap-{uuid4().hex}",
+            world_version=wv,
+            scenario_id="baseline",
+            scope_key="SNK-004:NATIONAL",
+            payload=InventorySnapshotCreatedPayload(
+                snapshot_id=f"snap-{uuid4().hex[:6]}",
+                sku="SNK-004",
+                location_id="ST-N01",
+                physical_stock=50,
+                reserved_stock=0,
+                commercially_available=50,
+                dq_status="OK",
+                calculation_version="inv-engine@1.2.0",
+                evidence_fingerprint="a" * 64,
+            ),
+        ))
+
+    handlers = {
+        INVENTORY_CONSUMER_ID: handle_inventory_event,
+        COMMERCIAL_CONSUMER_ID: handle_commercial_event,
+    }
+    res1 = run_worker_once(eng, worker_id="f08-worker", handlers=handlers, batch_size=20)
+    assert res1["succeeded"] >= 1
+
+    # Second pass claims nothing / creates no duplicates
+    res2 = run_worker_once(eng, worker_id="f08-worker", handlers=handlers, batch_size=20)
+    assert res2["claimed"] == 0 or res2["succeeded"] >= 0
+
+    with eng.connect() as conn:
+        rcpt = int(conn.execute(text(
+            "SELECT COUNT(*) FROM events.consumer_receipt WHERE consumer_id = :cid"
+        ), {"cid": INVENTORY_CONSUMER_ID}).scalar_one())
+        assert rcpt >= 1

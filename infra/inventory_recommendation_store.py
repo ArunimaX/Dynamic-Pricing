@@ -162,6 +162,66 @@ def persist_recommendation(
     return "CREATED", rec.recommendation_id
 
 
+def resolve_donor_available_qty(
+    conn: Connection,
+    *,
+    world_version: str,
+    scenario_id: str,
+    sku: str,
+    source_location_id: str,
+    origin_date: object,
+) -> int:
+    """Resolve authoritative donor availability server-side (Phase 2E-F, F04).
+
+    Precedence:
+    1. Append-only `inventory.stock_movement` ledger balance (for warehouses/DCs or ledger-backed stores)
+    2. Latest `facts.stock_snapshot` on or before `origin_date`
+    Subtracts active `inventory.reservation` quantities.
+    Raises `InventoryRecConflict` when no authoritative stock evidence exists (fail closed).
+    """
+    mv_row = conn.execute(text("""
+        SELECT COUNT(*)::int AS cnt, COALESCE(SUM(quantity), 0)::int AS bal
+        FROM inventory.stock_movement
+        WHERE world_version = :wv AND scenario_id = :sc
+          AND sku = :sku AND location_id = :src
+          AND business_date <= :od
+    """), {
+        "wv": world_version, "sc": scenario_id,
+        "sku": sku, "src": source_location_id, "od": origin_date,
+    }).mappings().one()
+
+    if int(mv_row["cnt"]) > 0:
+        physical = int(mv_row["bal"])
+    else:
+        snap_qty = conn.execute(text("""
+            SELECT on_hand FROM facts.stock_snapshot
+            WHERE sku = :sku AND store_id = :src
+              AND world_version = :wv AND snapshot_date <= :od
+            ORDER BY snapshot_date DESC LIMIT 1
+        """), {
+            "sku": sku, "src": source_location_id,
+            "wv": world_version, "od": origin_date,
+        }).scalar()
+        if snap_qty is None:
+            raise InventoryRecConflict(
+                f"missing authoritative stock evidence for donor {source_location_id}"
+            )
+        physical = int(snap_qty)
+
+    reserved = int(conn.execute(text("""
+        SELECT COALESCE(SUM(quantity), 0)
+        FROM inventory.reservation
+        WHERE world_version = :wv AND scenario_id = :sc
+          AND sku = :sku AND location_id = :src
+          AND status = 'ACTIVE'
+    """), {
+        "wv": world_version, "sc": scenario_id,
+        "sku": sku, "src": source_location_id,
+    }).scalar_one())
+
+    return max(0, physical - reserved)
+
+
 def decide_recommendation(
     engine: Engine,
     *,
@@ -220,21 +280,18 @@ def decide_recommendation(
                 "sku": row["sku"], "src": row["source_location_id"],
             }).scalar_one())
             proposed = int(row["proposed_qty"])
-            # Phase 2E-0C: resolve authoritative donor availability server-side when not explicitly supplied
+            # Phase 2E-F (F04): resolve authoritative donor availability server-side (ledger/snapshot - active reservations)
             resolved_avail = donor_available_qty
             if resolved_avail is None:
-                snap_qty = conn.execute(text("""
-                    SELECT on_hand FROM facts.stock_snapshot
-                    WHERE sku = :sku AND store_id = :src
-                      AND world_version = :wv AND snapshot_date <= :od
-                    ORDER BY snapshot_date DESC LIMIT 1
-                """), {
-                    "sku": row["sku"], "src": row["source_location_id"],
-                    "wv": row["world_version"], "od": row["origin_date"],
-                }).scalar()
-                if snap_qty is not None:
-                    resolved_avail = int(snap_qty)
-            if resolved_avail is not None and committed + proposed > resolved_avail:
+                resolved_avail = resolve_donor_available_qty(
+                    conn,
+                    world_version=row["world_version"],
+                    scenario_id=row["scenario_id"],
+                    sku=row["sku"],
+                    source_location_id=row["source_location_id"],
+                    origin_date=row["origin_date"],
+                )
+            if committed + proposed > resolved_avail:
                 raise InventoryRecConflict(
                     f"donor {row['source_location_id']} oversubscribed: "
                     f"committed={committed} + proposed={proposed} > available={resolved_avail}"
