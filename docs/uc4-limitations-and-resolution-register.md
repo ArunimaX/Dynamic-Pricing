@@ -66,7 +66,7 @@ Promothesh Chatterjee is temporarily responsible for all project workstreams (da
 | ID | Description | Impact | Severity | Planned Phase | Interim Owner | Required Evidence | Status | External Dependency |
 |---|---|---|---|---|---|---|---|---|
 | L21 | Transactional event outbox (`010`–`012`) | Reliable cross-agent eventing | High | 2B / 2B-M | Promothesh Chatterjee | All 4 producers + `clock_timestamp()` fencing + `Promothesh/mvp1` CI + fail-closed requeue + real `F04`/`F06`/`F10` | VERIFIED_MVP | Real agent consumers (2C–2E), IdP RBAC/retention (7) |
-| L22 | Demand forecasting | Replaces flat/prior demand | High | 2C | Promothesh Chatterjee | Backtest error metrics | DEFERRED | None |
+| L22 | Demand forecasting & dataset pipeline | Replaces flat/prior demand | High | 2C-1 / 2C-1P / 2C-2 | Promothesh Chatterjee | Phase 2C-1P verified: pristine ref FPs reproduced across processes, DB fixture isolation restored, fail-closed 71-col registry, P03 supervised training readiness, `304` passed (`95%` engines cov, `94%` demand cov); model training deferred to 2C-2+ | PARTIALLY_IMPLEMENTED | Real POS data & model training (2C-2+) |
 | L23 | Inventory Allocation Agent | Proposes transfers/replenishment | High | 2D | Promothesh Chatterjee | Agent integration suite | DEFERRED | None |
 | L24 | Commercial Decision Agent | Combines pricing + stock constraints | High | 2E | Promothesh Chatterjee | End-to-end orchestration tests | DEFERRED | None |
 | L25 | Multi-agent conflict resolution | Mediates competing proposals | High | 2E | Promothesh Chatterjee | Conflict-matrix tests | DEFERRED | None |
