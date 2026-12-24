@@ -78,13 +78,23 @@ def _evaluate_and_build_node(state: InventoryAgentState) -> InventoryAgentState:
                 assumptions=("ASSUMPTION: Synthetic MVP parameters; no stock movement executes on approval.",),
             ))
     else:
+        # Phase 2E-0D: line-level financial attribution (avoid double-counting full plan cost!)
+        rem_need_by_rec = {r.location_id: r.required_qty for r in state["recipients"]}
         for ln in plan.lines:
             r = rec_map[ln.destination_location_id]
-            avoided = min(ln.quantity, r.required_qty)
+            rem_need = rem_need_by_rec[ln.destination_location_id]
+            avoided = min(ln.quantity, rem_need)
+            rem_need_by_rec[ln.destination_location_id] = max(0, rem_need - avoided)
+            line_plan = plan.model_copy(update={
+                "lines": (ln,),
+                "total_allocated_qty": ln.quantity,
+                "total_transfer_cost_low": ln.transfer_cost_low,
+                "total_transfer_cost_high": ln.transfer_cost_high,
+            })
             imp = evaluate_transfer_impact(
-                plan=plan, unit_contribution_margin=r.unit_contribution_margin, avoided_lost_units=avoided,
+                plan=line_plan, unit_contribution_margin=r.unit_contribution_margin, avoided_lost_units=avoided,
             )
-            action = InventoryActionType.TRANSFER if plan.stock_feasible else InventoryActionType.TRANSFER_AND_REPLENISH
+            action = InventoryActionType.TRANSFER if plan.stock_feasible else InventoryActionType.REVIEW_REQUIRED
             risk_cls = RiskClassification.MODERATE if plan.stock_feasible else RiskClassification.HIGH
             ev_fp = compute_evidence_fp({
                 "wv": state["world_version"], "sc": state["scenario_id"],

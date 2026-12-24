@@ -52,6 +52,12 @@ def optimize_allocation(
     """Allocate integer case-pack transfers across donors and recipients simultaneously."""
     if case_pack_qty < 1:
         raise ValueError("case_pack_qty must be >= 1")
+    donor_ids = [d.location_id for d in donors]
+    if len(donor_ids) != len(set(donor_ids)):
+        raise ValueError("duplicate donor location_id detected")
+    rec_ids = [r.location_id for r in recipients]
+    if len(rec_ids) != len(set(rec_ids)):
+        raise ValueError("duplicate recipient location_id detected")
 
     rec_needs: dict[str, int] = {r.location_id: r.required_qty for r in recipients if r.required_qty > 0}
     total_need = sum(rec_needs.values())
@@ -99,14 +105,19 @@ def optimize_allocation(
             break
 
     donor_caps = {d.location_id: (d.transferable_qty // case_pack_qty) * case_pack_qty for d in donors}
-    rec_ceil_map = {
-        r.location_id: ((r.required_qty + case_pack_qty - 1) // case_pack_qty) * case_pack_qty
-        for r in recipients
-    }
+    # Shared destination capacity across ALL incoming edges (Phase 2E-0A fix)
+    rec_in_caps: dict[str, int] = {}
+    for r in recipients:
+        rc = ((r.required_qty + case_pack_qty - 1) // case_pack_qty) * case_pack_qty
+        if r.destination_capacity is not None:
+            dest_cap = (r.destination_capacity // case_pack_qty) * case_pack_qty
+            rc = min(rc, dest_cap)
+        rec_in_caps[r.location_id] = rc
 
-    def _score_assignment(qtys: tuple[int, ...]) -> tuple[int, int, Decimal, Decimal] | None:
+    def _score_assignment(qtys: tuple[int, ...]) -> tuple[int, int, int, Decimal, Decimal] | None:
         used_donor: dict[str, int] = {}
         got_rec: dict[str, int] = {}
+        unknown_cost_edges = 0
         cost_hi = Decimal("0")
         transit_pen = 0
         for (d, r, _), q in zip(edges, qtys):
@@ -116,20 +127,23 @@ def optimize_allocation(
             if used_donor[d.location_id] > donor_caps[d.location_id]:
                 return None
             got_rec[r.location_id] = got_rec.get(r.location_id, 0) + q
-            if got_rec[r.location_id] > rec_ceil_map[r.location_id]:
+            if got_rec[r.location_id] > rec_in_caps[r.location_id]:
                 return None
-            c_hi = d.transfer_cost_per_unit_high if d.transfer_cost_per_unit_high is not None else Decimal("0")
-            cost_hi += c_hi * q
+            if d.transfer_cost_per_unit_high is None or d.transfer_cost_per_unit_low is None:
+                # Unknown cost MUST NEVER be treated as £0 free transfer (Phase 2E-0B fix)
+                unknown_cost_edges += 1
+            else:
+                cost_hi += d.transfer_cost_per_unit_high * q
             transit_pen += d.transit_days * q
         # Primary: maximize fulfilled shortage units (capped at each recipient's true need!)
         fulfilled = sum(min(got_rec.get(rid, 0), need) for rid, need in rec_needs.items())
-        # Secondary: minimize total shipped units (avoid unnecessary excess), then cost, then transit days
+        # Secondary: minimize shipped qty, prefer known costs over unknown costs, then lower cost, then transit days
         total_shipped = sum(qtys)
-        return (fulfilled, -total_shipped, -cost_hi, Decimal(-transit_pen))
+        return (fulfilled, -total_shipped, -unknown_cost_edges, -cost_hi, Decimal(-transit_pen))
 
     if state_count <= max_states:
         best_qtys: tuple[int, ...] = tuple(0 for _ in edges)
-        best_score = (0, 0, Decimal("0"), Decimal("0"))
+        best_score = (0, 0, 0, Decimal("0"), Decimal("0"))
         for qtys in itertools.product(*choices_per_edge):
             sc = _score_assignment(qtys)
             if sc is not None and sc > best_score:
@@ -139,11 +153,13 @@ def optimize_allocation(
         is_optimal = True
     else:
         # Explicitly labeled deterministic greedy feasible heuristic
+        # Enforces shared donor AND shared destination capacity, prefers known costs over unknown costs
         rem_donor = dict(donor_caps)
-        rem_rec = dict(rec_ceil_map)
+        rem_rec = dict(rec_in_caps)
         order = sorted(
             range(len(edges)),
             key=lambda i: (
+                1 if (edges[i][0].transfer_cost_per_unit_high is None or edges[i][0].transfer_cost_per_unit_low is None) else 0,
                 edges[i][0].transfer_cost_per_unit_high if edges[i][0].transfer_cost_per_unit_high is not None else Decimal("0"),
                 edges[i][0].transit_days,
                 edges[i][0].location_id,

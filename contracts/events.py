@@ -31,6 +31,9 @@ SUPPORTED_EVENT_TYPES: dict[str, set[str]] = {
     "inventory.recommendation.created.v1": {"1.0.0"},
     "inventory.recommendation.decided.v1": {"1.0.0"},
     "inventory.allocation_feasibility_assessed.v1": {"1.0.0"},
+    "commercial.recommendation.created.v1": {"1.0.0"},
+    "commercial.recommendation.decided.v1": {"1.0.0"},
+    "commercial.escalation_required.v1": {"1.0.0"},
 }
 
 
@@ -242,6 +245,34 @@ class InventoryAllocationFeasibilityPayload(_Strict):
     evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class CommercialRecommendationCreatedPayload(_Strict):
+    recommendation_id: UUID
+    run_id: UUID
+    sku: str = Field(min_length=1)
+    category: str = Field(min_length=1)
+    selected_action: str = Field(min_length=1)
+    stock_feasible: bool
+    financial_status: str = Field(min_length=1)
+    escalation_required: bool
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CommercialRecommendationDecidedPayload(_Strict):
+    recommendation_id: UUID
+    approval_id: UUID
+    outcome: Literal["APPROVED", "REJECTED"]
+    actor_id: str = Field(min_length=1)
+    execution_status: Literal["DISABLED_NO_COMMERCIAL_ACTION_EXECUTED"] = "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED"
+
+
+class CommercialEscalationRequiredPayload(_Strict):
+    recommendation_id: UUID
+    sku: str = Field(min_length=1)
+    category: str = Field(min_length=1)
+    reason_codes: tuple[str, ...] = ()
+
+
 PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "competitive.recommendation.created.v1": CompetitiveRecommendationCreatedPayload,
     "inventory.snapshot.created.v1": InventorySnapshotCreatedPayload,
@@ -253,6 +284,9 @@ PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "inventory.recommendation.created.v1": InventoryRecommendationCreatedPayload,
     "inventory.recommendation.decided.v1": InventoryRecommendationDecidedPayload,
     "inventory.allocation_feasibility_assessed.v1": InventoryAllocationFeasibilityPayload,
+    "commercial.recommendation.created.v1": CommercialRecommendationCreatedPayload,
+    "commercial.recommendation.decided.v1": CommercialRecommendationDecidedPayload,
+    "commercial.escalation_required.v1": CommercialEscalationRequiredPayload,
 }
 
 
@@ -267,6 +301,9 @@ EventPayload = (
     | InventoryRecommendationCreatedPayload
     | InventoryRecommendationDecidedPayload
     | InventoryAllocationFeasibilityPayload
+    | CommercialRecommendationCreatedPayload
+    | CommercialRecommendationDecidedPayload
+    | CommercialEscalationRequiredPayload
 )
 
 

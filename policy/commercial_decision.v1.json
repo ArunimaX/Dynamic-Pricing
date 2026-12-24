@@ -1,0 +1,18 @@
+{
+  "version": "commercial_decision@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_ASSUMPTION",
+  "min_gross_margin_pct": "10.0",
+  "high_value_escalation_gbp": "25.00",
+  "recommendation_expiry_days": 7,
+  "kvi_halo_margin_per_extra_unit_gbp": "0.30",
+  "kvi_elasticity_multiplier": "1.8",
+  "hold_weekly_erosion_pct": "0.0",
+  "require_human_approval": true,
+  "execution_mode": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+  "assumptions": [
+    "ASSUMPTION: KVI halo margin £0.30/extra unit is a provisional synthetic assumption (PA-01).",
+    "ASSUMPTION: KVI elasticity multiplier 1.8 is a provisional synthetic assumption (PA-02).",
+    "ASSUMPTION: Transfer costs £0.12-£0.32/unit are provisional synthetic assumptions (INV-S5).",
+    "ASSUMPTION: Future Commodity, Promotion, and Customer Intent agents are NOT implemented and contribute zero synthetic inputs."
+  ]
+}

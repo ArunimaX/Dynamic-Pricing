@@ -220,10 +220,24 @@ def decide_recommendation(
                 "sku": row["sku"], "src": row["source_location_id"],
             }).scalar_one())
             proposed = int(row["proposed_qty"])
-            if donor_available_qty is not None and committed + proposed > donor_available_qty:
+            # Phase 2E-0C: resolve authoritative donor availability server-side when not explicitly supplied
+            resolved_avail = donor_available_qty
+            if resolved_avail is None:
+                snap_qty = conn.execute(text("""
+                    SELECT on_hand FROM facts.stock_snapshot
+                    WHERE sku = :sku AND store_id = :src
+                      AND world_version = :wv AND snapshot_date <= :od
+                    ORDER BY snapshot_date DESC LIMIT 1
+                """), {
+                    "sku": row["sku"], "src": row["source_location_id"],
+                    "wv": row["world_version"], "od": row["origin_date"],
+                }).scalar()
+                if snap_qty is not None:
+                    resolved_avail = int(snap_qty)
+            if resolved_avail is not None and committed + proposed > resolved_avail:
                 raise InventoryRecConflict(
                     f"donor {row['source_location_id']} oversubscribed: "
-                    f"committed={committed} + proposed={proposed} > available={donor_available_qty}"
+                    f"committed={committed} + proposed={proposed} > available={resolved_avail}"
                 )
             commitment_id = uuid4()
             conn.execute(text("""
