@@ -93,6 +93,8 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         "011_event_projections.sql",
         "012_event_ordering_and_world_isolation.sql",
         "013_forecasting_and_inventory_intelligence.sql",
+        "014_inventory_allocation_agent.sql",
+        "015_inventory_planning_commitments.sql",
     ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []

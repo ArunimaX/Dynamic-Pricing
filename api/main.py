@@ -10,8 +10,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api import repo
 from contracts import DecisionRequest
+from contracts.inventory_recommendations import InventoryDecisionRequest
 from contracts.models import ApiErrorDetail
-from infra import forecast_store
+from infra import forecast_store, inventory_recommendation_store
 from infra.auth import DEMO_HEADER, Principal, authorize_decision, resolve_principal
 from infra.db import get_engine
 from infra.settings import get_settings
@@ -274,6 +275,84 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         if row is None:
             raise HTTPException(404, "replenishment estimate not found")
         return {**row, "data_classification": "ESTIMATE"}
+
+    # -----------------------------------------------------------------------
+    # Phase 2D Inventory Allocation Agent APIs (TCS FR-4.03; no execution!)
+    # -----------------------------------------------------------------------
+    @app.get("/api/inventory/agent-runs")
+    def inventory_agent_runs(
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = inventory_recommendation_store.list_agent_runs(engine(), limit=limit, offset=offset)
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/inventory/recommendations")
+    def inventory_recommendations(
+        status: str | None = None,
+        sku: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = inventory_recommendation_store.list_recommendations(
+            engine(), status=status, sku=sku, limit=limit, offset=offset
+        )
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/inventory/recommendations/{rec_id}")
+    def inventory_recommendation_detail(
+        rec_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = inventory_recommendation_store.get_recommendation(engine(), rec_id)
+        if row is None:
+            raise HTTPException(404, "inventory recommendation not found")
+        return {**row, "data_classification": "ESTIMATE"}
+
+    def _inv_decide(rec_id: UUID, body: InventoryDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
+        if principal.role not in {"pricing_manager", "category_director"}:
+            raise HTTPException(403, f"role {principal.role!r} is not permitted to decide inventory recommendations")
+        try:
+            return inventory_recommendation_store.decide_recommendation(
+                engine(),
+                recommendation_id=rec_id,
+                outcome=outcome,
+                actor_id=principal.actor_id,
+                actor_role=principal.role,
+                reason=body.reason,
+                shown_checksum=body.shown_checksum,
+                acknowledge_unvalidated_assumptions=body.acknowledge_unvalidated_assumptions,
+            )
+        except inventory_recommendation_store.InventoryRecNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except inventory_recommendation_store.InventoryRiskAckRequired as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except inventory_recommendation_store.InventoryRecConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/inventory/recommendations/{rec_id}/approve")
+    def inventory_approve(
+        rec_id: UUID,
+        body: InventoryDecisionRequest,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return _inv_decide(rec_id, body, "APPROVED", principal)
+
+    @app.get("/api/inventory/summary")
+    def inventory_summary(
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return inventory_recommendation_store.summary(engine())
+
+    @app.post("/api/inventory/recommendations/{rec_id}/reject")
+    def inventory_reject(
+        rec_id: UUID,
+        body: InventoryDecisionRequest,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return _inv_decide(rec_id, body, "REJECTED", principal)
 
     return app
 

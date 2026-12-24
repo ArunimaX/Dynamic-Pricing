@@ -39,8 +39,8 @@ def test_case_g_analytical_safety_stock_and_rop():
         inventory_position=80, daily_std=2.0,
         target_cycle_service_level=Decimal("0.95"),
     )
-    assert rep.safety_stock_units == Decimal("9.8700")
-    assert rep.reorder_point_units == Decimal("99.8700")
+    assert rep.safety_stock_units == Decimal("9.8691")
+    assert rep.reorder_point_units == Decimal("99.8691")
     assert rep.financial_status == FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
     assert rep.acquisition_cost is None  # never fabricated £0!
 

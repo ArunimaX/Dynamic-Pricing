@@ -9,6 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import math
+from statistics import NormalDist
 
 from contracts.forecasting import (
     FinancialStatus,
@@ -16,14 +17,22 @@ from contracts.forecasting import (
     ReplenishmentEstimate,
 )
 
-REPLENISHMENT_VERSION = "replenishment-engine@1.0.0"
+REPLENISHMENT_VERSION = "replenishment-engine@1.1.0"
+_STD_NORMAL = NormalDist(0.0, 1.0)
 
-Z_SCORE_LOOKUP: dict[str, Decimal] = {
-    "0.90": Decimal("1.2816"),
-    "0.95": Decimal("1.645"),
-    "0.975": Decimal("1.96"),
-    "0.99": Decimal("2.3263"),
-}
+
+def service_level_to_z(target_cycle_service_level: Decimal) -> float:
+    """Exact inverse standard normal CDF for cycle service level in (0, 1).
+
+    Equivalent Decimal representations (e.g. Decimal('0.90') and Decimal('0.9'))
+    yield identical z-scores. Rejects unsupported values instead of silently defaulting.
+    """
+    if not target_cycle_service_level.is_finite():
+        raise ValueError("target_cycle_service_level must be finite")
+    p = float(target_cycle_service_level)
+    if not (0.0 < p < 1.0):
+        raise ValueError(f"target_cycle_service_level must be strictly in (0, 1), got {target_cycle_service_level}")
+    return _STD_NORMAL.inv_cdf(p)
 
 
 def _q2(v: Decimal) -> Decimal:
@@ -136,7 +145,7 @@ def calculate_replenishment(
         )
         ss_method = "DISTRIBUTION_QUANTILE"
     elif daily_std is not None:
-        z = float(Z_SCORE_LOOKUP.get(str(target_cycle_service_level), Decimal("1.645")))
+        z = service_level_to_z(target_cycle_service_level)
         ss = analytical_safety_stock(daily_std=daily_std, lead_time_days=float(lead_time_days), z_score=z)
         ss_method = "ANALYTICAL_BENCHMARK"
     else:

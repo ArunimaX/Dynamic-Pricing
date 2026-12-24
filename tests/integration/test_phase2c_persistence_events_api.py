@@ -84,11 +84,24 @@ def test_forecast_persistence_replay_conflict_events_and_api(seeded_db):
         )
         assert outcome2 == "EXACT_REPLAY" and rid2 == run_id
 
-        # Conflicting replay MUST raise ForecastConflictError
+        # Conflicting replay MUST raise ForecastConflictError (header mismatch)
         with pytest.raises(ForecastConflictError):
             persist_forecast_run(
                 conn, run_id=uuid4(), idempotency_key=ikey, results=res,
                 feature_fingerprint=_FP_A, evidence_fingerprint=_FP_C,
+            )
+
+        # Identical header & row count but changed numerical forecast value MUST conflict!
+        changed_res = [res[0].model_copy(update={
+            "steps": (
+                res[0].steps[0].model_copy(update={"point_forecast": Decimal("99.0000")}),
+                res[0].steps[1],
+            )
+        })]
+        with pytest.raises(ForecastConflictError, match="daily_forecast values"):
+            persist_forecast_run(
+                conn, run_id=uuid4(), idempotency_key=ikey, results=changed_res,
+                feature_fingerprint=_FP_A, evidence_fingerprint=_FP_B,
             )
 
         # Risk & replenishment persistence + atomic outbox events

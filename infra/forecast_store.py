@@ -102,6 +102,43 @@ def persist_forecast_run(
             raise ForecastConflictError(
                 f"idempotency_key {idempotency_key!r} already exists with conflicting forecast evidence"
             )
+        # Verify row-level semantic equality (identical row count with different values MUST conflict!)
+        existing_rows = conn.execute(text("""
+            SELECT sku, store_id, horizon_step, target_date, point_forecast,
+                   p10, p25, p50, p75, p90, p95
+            FROM forecasting.daily_forecast
+            WHERE run_id = :rid
+            ORDER BY sku, store_id, horizon_step
+        """), {"rid": existing["run_id"]}).mappings().all()
+        incoming_rows = sorted(
+            [
+                (
+                    r.sku, r.store_id, st.horizon_step, st.target_date,
+                    st.point_forecast,
+                    st.quantiles.p10 if st.quantiles else None,
+                    st.quantiles.p25 if st.quantiles else None,
+                    st.quantiles.p50 if st.quantiles else None,
+                    st.quantiles.p75 if st.quantiles else None,
+                    st.quantiles.p90 if st.quantiles else None,
+                    st.quantiles.p95 if st.quantiles else None,
+                )
+                for r in results
+                for st in r.steps
+            ],
+            key=lambda x: (x[0], x[1], x[2]),
+        )
+        stored_rows = [
+            (
+                er["sku"], er["store_id"], int(er["horizon_step"]), er["target_date"],
+                er["point_forecast"],
+                er["p10"], er["p25"], er["p50"], er["p75"], er["p90"], er["p95"],
+            )
+            for er in existing_rows
+        ]
+        if stored_rows != incoming_rows:
+            raise ForecastConflictError(
+                f"idempotency_key {idempotency_key!r} already exists with conflicting daily_forecast values"
+            )
         return "EXACT_REPLAY", UUID(str(existing["run_id"]))
 
     conn.execute(text("""

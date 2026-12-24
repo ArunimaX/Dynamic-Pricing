@@ -28,6 +28,9 @@ SUPPORTED_EVENT_TYPES: dict[str, set[str]] = {
     "forecast.generated.v1": {"1.0.0"},
     "inventory.risk_assessed.v1": {"1.0.0"},
     "inventory.replenishment_estimated.v1": {"1.0.0"},
+    "inventory.recommendation.created.v1": {"1.0.0"},
+    "inventory.recommendation.decided.v1": {"1.0.0"},
+    "inventory.allocation_feasibility_assessed.v1": {"1.0.0"},
 }
 
 
@@ -207,6 +210,38 @@ class InventoryReplenishmentEstimatedPayload(_Strict):
     evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class InventoryRecommendationCreatedPayload(_Strict):
+    recommendation_id: UUID
+    run_id: UUID
+    sku: str = Field(min_length=1)
+    source_location_id: str | None = None
+    destination_location_id: str = Field(min_length=1)
+    action_type: str = Field(min_length=1)
+    proposed_qty: int = Field(ge=0)
+    stock_feasible: bool
+    financial_status: str = Field(min_length=1)
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class InventoryRecommendationDecidedPayload(_Strict):
+    recommendation_id: UUID
+    approval_id: UUID
+    outcome: Literal["APPROVED", "REJECTED"]
+    actor_id: str = Field(min_length=1)
+    execution_status: Literal["DISABLED_NO_STOCK_MOVED"] = "DISABLED_NO_STOCK_MOVED"
+
+
+class InventoryAllocationFeasibilityPayload(_Strict):
+    sku: str = Field(min_length=1)
+    destination_location_id: str = Field(min_length=1)
+    required_qty: int = Field(ge=0)
+    allocated_qty: int = Field(ge=0)
+    residual_shortage_qty: int = Field(ge=0)
+    stock_feasible: bool
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "competitive.recommendation.created.v1": CompetitiveRecommendationCreatedPayload,
     "inventory.snapshot.created.v1": InventorySnapshotCreatedPayload,
@@ -215,6 +250,9 @@ PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "forecast.generated.v1": ForecastGeneratedPayload,
     "inventory.risk_assessed.v1": InventoryRiskAssessedPayload,
     "inventory.replenishment_estimated.v1": InventoryReplenishmentEstimatedPayload,
+    "inventory.recommendation.created.v1": InventoryRecommendationCreatedPayload,
+    "inventory.recommendation.decided.v1": InventoryRecommendationDecidedPayload,
+    "inventory.allocation_feasibility_assessed.v1": InventoryAllocationFeasibilityPayload,
 }
 
 
@@ -226,6 +264,9 @@ EventPayload = (
     | ForecastGeneratedPayload
     | InventoryRiskAssessedPayload
     | InventoryReplenishmentEstimatedPayload
+    | InventoryRecommendationCreatedPayload
+    | InventoryRecommendationDecidedPayload
+    | InventoryAllocationFeasibilityPayload
 )
 
 

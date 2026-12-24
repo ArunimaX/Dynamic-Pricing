@@ -24,10 +24,10 @@ from contracts.forecasting import (
     RiskClassification,
     StockPathPoint,
 )
-from engines.forecasting.uncertainty import simulate_cumulative_demand_paths
+from engines.forecasting.uncertainty import generate_residual_demand_paths, simulate_cumulative_demand_paths
 from engines.inventory import compute_atp
 
-RISK_ENGINE_VERSION = "inv-risk@1.0.0"
+RISK_ENGINE_VERSION = "inv-risk@2.0.0"
 ELIGIBLE_INBOUND_STATUSES = frozenset({"CONFIRMED", "IN_TRANSIT", "PARTIALLY_RECEIVED"})
 
 
@@ -208,11 +208,29 @@ def assess_inventory_risk(
             included_qty += qty
 
     pf = np.asarray(daily_point_forecasts, dtype=np.float64)
+    res_arr = np.asarray(residual_series, dtype=np.float64) if residual_series is not None else np.array([], dtype=np.float64)
+    res_finite = res_arr[np.isfinite(res_arr)]
+    res_hash = hashlib.sha256(np.round(res_finite, 6).tobytes()).hexdigest() if res_finite.size > 0 else "none"
     ev_fp = _fp({
+        "fp_version": "inv-risk-fp@2.0.0",
         "wv": world_version, "sc": scenario_id, "sku": sku, "loc": location_id,
         "origin": origin_date.isoformat(), "on_hand": opening_physical_stock,
-        "res": opening_active_reservations, "inb": inbound_by_day,
+        "res": opening_active_reservations, "unavail": unavailable_stock,
+        "inbound_schedule": sorted(
+            [
+                {"status": str(s.get("status", "")), "qty": int(s.get("outstanding_qty", 0)), "day": int(s.get("day_offset", 0))}
+                for s in (inbound_schedule or [])
+            ],
+            key=lambda x: (x["day"], x["status"], x["qty"]),
+        ),
+        "pf_path": [round(float(x), 6) for x in pf.tolist()],
+        "res_count": int(res_finite.size),
+        "res_hash": res_hash,
         "lt": lead_time_days, "h": review_horizon_days, "order": inbound_event_order,
+        "over_dos": overstock_dos_threshold, "elev_dos": elevated_dos_threshold,
+        "carrying_cost": str(daily_carrying_cost_per_unit) if daily_carrying_cost_per_unit is not None else None,
+        "n_samples": n_samples, "seed": seed,
+        "policy_version": policy_version, "calculation_version": RISK_ENGINE_VERSION,
     })
 
     if pf.size < review_horizon_days:
@@ -249,27 +267,40 @@ def assess_inventory_risk(
         inbound_event_order=inbound_event_order,
     )
 
-    # Monte Carlo risk metrics from residual series (or deterministic point path if absent)
-    rng = np.random.default_rng(seed)
-    res_arr = np.asarray(residual_series, dtype=np.float64) if residual_series is not None else np.array([], dtype=np.float64)
-    res_arr = res_arr[np.isfinite(res_arr)]
-    reason_codes: list[str] = []
+    # Helper to compute closing physical inventory per day from StockPathPoint (never negative!)
+    def _closing_phys_from_pts(pts: list[StockPathPoint], start_phys: int) -> tuple[float, float]:
+        phys = max(0.0, float(start_phys))
+        phys_sum = 0.0
+        for p in pts:
+            inc = float(p.inbound_qty)
+            dem = float(p.expected_demand)
+            lost = float(p.expected_lost_units)
+            fulfilled = max(0.0, dem - lost)
+            phys = max(0.0, phys + inc - fulfilled)
+            phys_sum += phys
+        return phys, phys_sum / max(1, len(pts))
 
-    if res_arr.size >= 14:
+    # Shared moving-block residual bootstrap path generator (Phase 2D-0 unification)
+    sim_paths, sim_err = generate_residual_demand_paths(
+        h_pf, res_finite, n_samples=n_samples, block_length=7, seed=seed, min_residuals=14,
+    )
+    reason_codes: list[str] = []
+    avg_daily = max(0.0001, float(np.mean(h_pf)))
+    overstock_units_cap = avg_daily * overstock_dos_threshold
+
+    if sim_err is None and sim_paths is not None:
         so_before_lt = 0
         so_in_h = 0
         shortage_end = 0
         overstock_hits = 0
         lost_list: list[float] = []
         so_days_list: list[int] = []
-        ending_list: list[float] = []
+        ending_phys_list: list[float] = []
+        avg_phys_list: list[float] = []
         excess_list: list[float] = []
-        avg_daily = max(0.0001, float(np.mean(h_pf)))
-        overstock_units_cap = avg_daily * overstock_dos_threshold
 
-        for _ in range(n_samples):
-            err = rng.choice(res_arr, size=review_horizon_days, replace=True)
-            sim_dem = np.maximum(0.0, h_pf + err)
+        for s_idx in range(sim_paths.shape[0]):
+            sim_dem = sim_paths[s_idx, :]
             p_pts, lost_u, so_d, so_dt = simulate_stock_path(
                 opening_raw_atp=opening_raw, origin_date=origin_date,
                 daily_demand=sim_dem, inbound_by_day=inbound_by_day,
@@ -279,17 +310,18 @@ def assess_inventory_risk(
                 so_before_lt += 1
             if lost_u > 0.0:
                 so_in_h += 1
-            ending = float(p_pts[-1].closing_raw_atp)
-            if ending < 0.0:
+            if float(p_pts[-1].expected_lost_units) > 0.0:
                 shortage_end += 1
-            if ending > overstock_units_cap:
+            end_phys, avg_phys = _closing_phys_from_pts(p_pts, opening_raw)
+            if end_phys > overstock_units_cap:
                 overstock_hits += 1
-                excess_list.append(ending - overstock_units_cap)
+                excess_list.append(end_phys - overstock_units_cap)
             else:
                 excess_list.append(0.0)
             lost_list.append(lost_u)
             so_days_list.append(so_d)
-            ending_list.append(ending)
+            ending_phys_list.append(end_phys)
+            avg_phys_list.append(avg_phys)
 
         p_before = so_before_lt / n_samples
         p_in_h = so_in_h / n_samples
@@ -297,16 +329,15 @@ def assess_inventory_risk(
         p_over = overstock_hits / n_samples
         exp_lost = float(np.mean(lost_list))
         exp_so_days = float(np.mean(so_days_list))
-        exp_end = float(np.mean(ending_list))
+        exp_end = float(np.mean(ending_phys_list))
+        exp_avg_phys = float(np.mean(avg_phys_list))
         exp_excess = float(np.mean(excess_list))
     else:
         reason_codes.append("DETERMINISTIC_RISK_NO_CALIBRATION_RESIDUALS")
-        avg_daily = max(0.0001, float(np.mean(h_pf)))
-        overstock_units_cap = avg_daily * overstock_dos_threshold
         p_before = 1.0 if (det_earliest is not None and (det_earliest - origin_date).days <= lead_time_days) else 0.0
         p_in_h = 1.0 if det_lost > 0.0 else 0.0
-        exp_end = float(det_path[-1].closing_raw_atp)
-        p_end = 1.0 if exp_end < 0.0 else 0.0
+        exp_end, exp_avg_phys = _closing_phys_from_pts(det_path, opening_raw)
+        p_end = 1.0 if float(det_path[-1].expected_lost_units) > 0.0 else 0.0
         p_over = 1.0 if exp_end > overstock_units_cap else 0.0
         exp_lost = det_lost
         exp_so_days = float(det_so_days)
@@ -332,8 +363,9 @@ def assess_inventory_risk(
     else:
         o_cls = OverstockClassification.NORMAL
 
+    # Carrying cost uses average physical inventory exposure over the horizon (Phase 2D-0 fix)
     carrying_cost = (
-        _q2(max(0.0, exp_end) * float(daily_carrying_cost_per_unit) * review_horizon_days)
+        _q2(max(0.0, exp_avg_phys) * float(daily_carrying_cost_per_unit) * review_horizon_days)
         if daily_carrying_cost_per_unit is not None
         else None
     )

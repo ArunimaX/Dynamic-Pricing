@@ -62,10 +62,13 @@ def run_benchmark(seed: int = 42, days: int = 730, holdout_days: int = 28) -> di
 
     pre_dates = sorted(obs_df["d"].unique())
     date_to_idx = {d: i for i, d in enumerate(pre_dates)}
-    # Balanced common origins every 28 days spanning seasons & weekdays
+    # Step 13 (coprime to 7) covers all 7 weekdays uniformly (Phase 2D-0 fix)
     val_start_date = date(2026, 7, 1) if pre_dates[-1] >= date(2026, 7, 1) else pre_dates[len(pre_dates) // 2]
     val_start_idx = next(i for i, d in enumerate(pre_dates) if d >= val_start_date)
-    origins = list(range(val_start_idx, len(pre_dates) - 28, 14))
+    origins = list(range(val_start_idx, len(pre_dates) - 28, 13))
+    origin_weekday_counts = {str(w): 0 for w in range(7)}
+    for oi in origins:
+        origin_weekday_counts[str(pre_dates[oi].weekday())] += 1
 
     series_map = {k: g["y"].to_numpy() for k, g in obs_df.groupby(["sku", "store_id"], sort=True)}
     sales_lookup = {
@@ -145,6 +148,7 @@ def run_benchmark(seed: int = 42, days: int = 730, holdout_days: int = 28) -> di
     return {
         "world_version": wv,
         "seed": seed,
+        "origin_weekday_counts": origin_weekday_counts,
         "holdout_start": holdout_start.isoformat(),
         "holdout_end": all_dates[-1].isoformat(),
         "common_origin_results": common_origin_results,

@@ -1,0 +1,16 @@
+{
+  "version": "inventory_allocation@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_ASSUMPTION",
+  "default_case_pack_qty": 10,
+  "transfer_cost_per_unit_low_gbp": "0.12",
+  "transfer_cost_per_unit_high_gbp": "0.32",
+  "recommendation_expiry_days": 7,
+  "max_exact_enumeration_states": 50000,
+  "require_human_approval": true,
+  "execution_mode": "DISABLED_NO_STOCK_MOVED",
+  "assumptions": [
+    "ASSUMPTION: Transfer cost range £0.12-£0.32/unit is a provisional synthetic MVP assumption (INV-S5).",
+    "ASSUMPTION: Stock feasibility does NOT imply financial profitability without validated margin inputs.",
+    "ASSUMPTION: All recommendations require human approval and never execute actual stock movements."
+  ]
+}
