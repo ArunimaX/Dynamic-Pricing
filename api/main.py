@@ -1,6 +1,7 @@
 """FastAPI app. Run:  uvicorn api.main:app --reload --port 8000
 Interactive docs:  http://localhost:8000/docs
 """
+from datetime import date
 from typing import Any, Literal
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api import repo
 from contracts import DecisionRequest
 from contracts.models import ApiErrorDetail
+from infra import forecast_store
 from infra.auth import DEMO_HEADER, Principal, authorize_decision, resolve_principal
 from infra.db import get_engine
 from infra.settings import get_settings
@@ -149,6 +151,129 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     @app.get("/api/audit")
     def audit_log(limit: int = Query(100, ge=1, le=1000), subject: str | None = None) -> dict[str, Any]:
         return repo.audit_log(engine(), limit, subject)
+
+    # -----------------------------------------------------------------------
+    # Phase 2C-8 read-only forecasting, risk & replenishment APIs (ESTIMATE)
+    # -----------------------------------------------------------------------
+    @app.get("/api/forecast-runs")
+    def forecast_runs(
+        world_version: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = forecast_store.list_forecast_runs(engine(), world_version=world_version, limit=limit, offset=offset)
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/forecast-runs/{run_id}")
+    def forecast_run_detail(
+        run_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = forecast_store.get_forecast_run(engine(), run_id)
+        if row is None:
+            raise HTTPException(404, "forecast run not found")
+        return {**row, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/forecasts")
+    def forecasts(
+        sku: str | None = None,
+        store_id: str | None = None,
+        world_version: str | None = None,
+        origin_date: date | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = forecast_store.list_forecasts(
+            engine(), sku=sku, store_id=store_id, world_version=world_version,
+            origin_date=origin_date, limit=limit, offset=offset,
+        )
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/forecast-models")
+    def forecast_models(
+        limit: int = Query(50, ge=1, le=200),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = forecast_store.list_models(engine(), limit=limit)
+        return {"items": items, "limit": limit, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/inventory-risks")
+    def inventory_risks(
+        sku: str | None = None,
+        location_id: str | None = None,
+        risk_classification: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = forecast_store.list_inventory_risks(
+            engine(), sku=sku, location_id=location_id,
+            risk_classification=risk_classification, limit=limit, offset=offset,
+        )
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/replenishment-estimates")
+    def replenishment_estimates(
+        sku: str | None = None,
+        location_id: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        items = forecast_store.list_replenishment_estimates(
+            engine(), sku=sku, location_id=location_id, limit=limit, offset=offset,
+        )
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/forecasts/{forecast_id}")
+    def forecast_detail(
+        forecast_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = forecast_store.get_forecast(engine(), forecast_id)
+        if row is None:
+            raise HTTPException(404, "forecast not found")
+        return {**row, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/forecast-performance")
+    def forecast_performance(
+        limit: int = Query(50, ge=1, le=200),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        models = forecast_store.list_models(engine(), limit=limit)
+        items = [
+            {
+                "model_id": m["model_id"],
+                "algorithm_version": m["algorithm_version"],
+                "lifecycle_state": m["lifecycle_state"],
+                "training_world": m["training_world"],
+                "metrics": m["metrics"],
+            }
+            for m in models
+        ]
+        return {"items": items, "limit": limit, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/inventory-risks/{risk_id}")
+    def inventory_risk_detail(
+        risk_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = forecast_store.get_inventory_risk(engine(), risk_id)
+        if row is None:
+            raise HTTPException(404, "inventory risk assessment not found")
+        return {**row, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/replenishment-estimates/{estimate_id}")
+    def replenishment_estimate_detail(
+        estimate_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = forecast_store.get_replenishment_estimate(engine(), estimate_id)
+        if row is None:
+            raise HTTPException(404, "replenishment estimate not found")
+        return {**row, "data_classification": "ESTIMATE"}
 
     return app
 

@@ -1,0 +1,23 @@
+{
+  "version": "forecasting@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_ASSUMPTION",
+  "horizons_days": [1, 7, 14, 28],
+  "moving_average_windows": [3, 7, 14, 28],
+  "ses_alpha_grid": [0.1, 0.2, 0.3, 0.5, 0.7, 0.9],
+  "holt_beta_grid": [0.05, 0.1, 0.2, 0.3],
+  "holt_damping_phi": 0.9,
+  "croston_alpha": 0.15,
+  "tsb_alpha_d": 0.15,
+  "tsb_alpha_p": 0.15,
+  "ridge_alpha_grid": [0.1, 1.0, 10.0, 50.0, 100.0],
+  "holdout_days": 28,
+  "min_calibration_residuals": 14,
+  "bootstrap_samples": 500,
+  "bootstrap_block_length": 7,
+  "seed": 42,
+  "assumptions": [
+    "ASSUMPTION: All parameters are provisional synthetic-MVP defaults pending real retailer calibration.",
+    "ASSUMPTION: Observed-sales forecasts are NOT validated unconstrained latent demand estimators.",
+    "ASSUMPTION: Model selection uses rolling-origin WAPE on pre-holdout history only; simpler baseline retained on ties within 1% relative WAPE."
+  ]
+}

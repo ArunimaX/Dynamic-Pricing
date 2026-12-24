@@ -1,0 +1,20 @@
+{
+  "version": "replenishment@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_ASSUMPTION",
+  "default_cycle_service_level": 0.95,
+  "default_review_period_days": 7,
+  "default_lead_time_days": 3,
+  "default_case_pack_qty": 1,
+  "default_moq_qty": 0,
+  "z_scores": {
+    "0.90": 1.2816,
+    "0.95": 1.6449,
+    "0.975": 1.96,
+    "0.99": 2.3263
+  },
+  "assumptions": [
+    "ASSUMPTION: Cycle service level 0.95 is a provisional synthetic assumption, not retailer-approved.",
+    "ASSUMPTION: Cycle service level and unit fill rate are distinct metrics and must not be conflated.",
+    "ASSUMPTION: No purchase order or stock transfer is executed automatically."
+  ]
+}

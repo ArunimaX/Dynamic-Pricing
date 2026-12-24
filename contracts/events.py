@@ -25,6 +25,9 @@ SUPPORTED_EVENT_TYPES: dict[str, set[str]] = {
     "inventory.snapshot.created.v1": {"1.0.0"},
     "inventory.receipt.recorded.v1": {"1.0.0"},
     "inventory.reservation.changed.v1": {"1.0.0"},
+    "forecast.generated.v1": {"1.0.0"},
+    "inventory.risk_assessed.v1": {"1.0.0"},
+    "inventory.replenishment_estimated.v1": {"1.0.0"},
 }
 
 
@@ -170,11 +173,48 @@ class InventoryReservationChangedPayload(_Strict):
     source_ref: str = Field(min_length=1)
 
 
+class ForecastGeneratedPayload(_Strict):
+    run_id: UUID
+    model_id: str = Field(min_length=1)
+    algorithm_version: str = Field(min_length=1)
+    origin_date: str = Field(min_length=10, max_length=10)
+    horizon_days: int = Field(ge=1)
+    row_count: int = Field(ge=0)
+    feature_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class InventoryRiskAssessedPayload(_Strict):
+    risk_id: UUID
+    sku: str = Field(min_length=1)
+    location_id: str = Field(min_length=1)
+    origin_date: str = Field(min_length=10, max_length=10)
+    risk_classification: str = Field(min_length=1)
+    overstock_classification: str = Field(min_length=1)
+    stockout_prob_in_horizon: Decimal = Field(ge=0, le=1)
+    calculation_version: str = Field(min_length=1)
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class InventoryReplenishmentEstimatedPayload(_Strict):
+    estimate_id: UUID
+    sku: str = Field(min_length=1)
+    location_id: str = Field(min_length=1)
+    origin_date: str = Field(min_length=10, max_length=10)
+    recommended_order_qty: int = Field(ge=0)
+    financial_status: str = Field(min_length=1)
+    calculation_version: str = Field(min_length=1)
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "competitive.recommendation.created.v1": CompetitiveRecommendationCreatedPayload,
     "inventory.snapshot.created.v1": InventorySnapshotCreatedPayload,
     "inventory.receipt.recorded.v1": InventoryReceiptRecordedPayload,
     "inventory.reservation.changed.v1": InventoryReservationChangedPayload,
+    "forecast.generated.v1": ForecastGeneratedPayload,
+    "inventory.risk_assessed.v1": InventoryRiskAssessedPayload,
+    "inventory.replenishment_estimated.v1": InventoryReplenishmentEstimatedPayload,
 }
 
 
@@ -183,6 +223,9 @@ EventPayload = (
     | InventorySnapshotCreatedPayload
     | InventoryReceiptRecordedPayload
     | InventoryReservationChangedPayload
+    | ForecastGeneratedPayload
+    | InventoryRiskAssessedPayload
+    | InventoryReplenishmentEstimatedPayload
 )
 
 
