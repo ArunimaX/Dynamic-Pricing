@@ -11,6 +11,67 @@ from contracts.forecasting import FinancialStatus, RiskClassification
 from contracts.models import _Strict
 
 COMMERCIAL_CONTRACT_VERSION = "1.0.0"
+EVIDENCE_SNAPSHOT_SCHEMA_V2 = "2.0"
+
+
+class ProvenanceLinkStatus(StrEnum):
+    LINKED = "LINKED"
+    NOT_LINKED = "NOT_LINKED"
+
+
+class ProvenanceSourceAvailability(StrEnum):
+    AVAILABLE = "AVAILABLE"
+    NOT_SNAPSHOTTED = "NOT_SNAPSHOTTED"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    MISSING = "MISSING"
+    STALE = "STALE"
+    MALFORMED = "MALFORMED"
+    UNKNOWN = "UNKNOWN"
+
+
+class ProvenanceConsumptionStatus(StrEnum):
+    CONSUMED = "CONSUMED"
+    NOT_CONSUMED = "NOT_CONSUMED"
+
+
+class ProvenanceInfluenceStatus(StrEnum):
+    INFLUENTIAL = "INFLUENTIAL"
+    NO_MEASURABLE_DELTA = "NO_MEASURABLE_DELTA"
+    INDETERMINATE = "INDETERMINATE"
+    NOT_ASSESSED = "NOT_ASSESSED"
+
+
+class ProvenanceInfluenceScope(StrEnum):
+    EVALUATED_ALTERNATIVES = "EVALUATED_ALTERNATIVES"
+    SELECTED_ACTION = "SELECTED_ACTION"
+    CONSTRAINTS = "CONSTRAINTS"
+    ESCALATION = "ESCALATION"
+    NONE = "NONE"
+
+
+class AgentContribution(_Strict):
+    agent: Literal["competitive", "inventory", "commodity"]
+    source_record_id: str | None = None
+    source_table: Literal[
+        "recs.recommendation",
+        "inventory.recommendation",
+        "commodity.cost_estimate",
+    ]
+    source_status: str | None = None
+    source_checksum_or_fingerprint: str | None = None
+    source_observed_at: str | None = None
+    secondary_source_record: dict[str, Any] | None = None
+    link_status: ProvenanceLinkStatus
+    source_availability: ProvenanceSourceAvailability
+    consumption_status: ProvenanceConsumptionStatus
+    influence_status: ProvenanceInfluenceStatus
+    influence_scope: list[ProvenanceInfluenceScope] = Field(default_factory=list)
+    findings: dict[str, Any] = Field(default_factory=dict)
+    evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
+    rationale: str | None = None
+    consumed_fields: list[str] = Field(default_factory=list)
+    decision_usage: dict[str, Any] = Field(default_factory=dict)
+    missing_fields: list[str] = Field(default_factory=list)
 
 
 class CommercialActionType(StrEnum):

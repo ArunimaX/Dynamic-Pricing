@@ -25,6 +25,7 @@ from contracts.commercial_decisions import (
     CommercialAlternative,
     CommercialRecStatus,
     CommercialRecommendation,
+    EVIDENCE_SNAPSHOT_SCHEMA_V2,
 )
 from contracts.forecasting import FinancialStatus, RiskClassification
 from engines.commercial_decision import (
@@ -34,6 +35,7 @@ from engines.commercial_decision import (
     evaluate_commercial_alternative,
     select_commercial_action,
 )
+from engines.commercial_provenance import build_agent_contributions_v2
 from policy import load_policy_snapshot
 
 AGENT_VERSION = "comm-agent@1.2.0"
@@ -457,7 +459,20 @@ def _select_and_build_node(state: CommercialAgentState) -> CommercialAgentState:
         "policy_file_sha256": pol_snap.sha256,
         "policy_digest": policy_digest,
         "evidence_issues": list(state.get("evidence_issues") or ()),
+        "snapshot_schema_version": EVIDENCE_SNAPSHOT_SCHEMA_V2,
     }
+    evidence_snapshot["agent_contributions"] = build_agent_contributions_v2(
+        snapshot=evidence_snapshot,
+        alternatives=alts,
+        selected_action=chosen.action_type.value,
+        reason_codes=codes,
+        stock_feasible=chosen.stock_feasible,
+        escalation_required=esc,
+        competitive_source=state.get("competitive_source"),
+        inventory_source=state.get("inventory_source"),
+        commodity_source=state.get("commodity_source"),
+        commodity_recommendation_source=state.get("commodity_recommendation_source"),
+    )
 
     ev_fp = compute_comm_fp(evidence_snapshot)
     chk = compute_comm_fp({"ev_fp": ev_fp, "action": chosen.action_type.value})
@@ -561,6 +576,10 @@ def run_commercial_agent(
     tracked_eta_revisions: dict[str, str] | None = None,
     evidence_issues: tuple[str, ...] | None = None,
     evidence_origin: str | None = None,
+    competitive_source: dict[str, object] | None = None,
+    inventory_source: dict[str, object] | None = None,
+    commodity_source: dict[str, object] | None = None,
+    commodity_recommendation_source: dict[str, object] | None = None,
     run_id: UUID | None = None,
 ) -> CommercialAgentState:
     app = build_commercial_graph()
@@ -602,5 +621,9 @@ def run_commercial_agent(
         "tracked_eta_revisions": tracked_eta_revisions,
         "evidence_issues": evidence_issues,
         "evidence_origin": evidence_origin,
+        "competitive_source": competitive_source,
+        "inventory_source": inventory_source,
+        "commodity_source": commodity_source,
+        "commodity_recommendation_source": commodity_recommendation_source,
     }
     return app.invoke(initial)

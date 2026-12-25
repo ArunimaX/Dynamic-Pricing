@@ -64,6 +64,10 @@ class CommercialEvidence:
     evidence_issues: tuple[str, ...] = ()
     evidence_origin: str = "POSTGRESQL"
     missing_reasons: tuple[str, ...] = ()
+    competitive_source: dict[str, object] | None = None
+    inventory_source: dict[str, object] | None = None
+    commodity_source: dict[str, object] | None = None
+    commodity_recommendation_source: dict[str, object] | None = None
 
 
 def evidence_to_commercial_kwargs(ev: CommercialEvidence) -> dict:
@@ -104,6 +108,156 @@ def evidence_to_commercial_kwargs(ev: CommercialEvidence) -> dict:
         "tracked_eta_revisions": ev.tracked_eta_revisions,
         "evidence_issues": ev.evidence_issues,
         "evidence_origin": ev.evidence_origin,
+        "competitive_source": ev.competitive_source,
+        "inventory_source": ev.inventory_source,
+        "commodity_source": ev.commodity_source,
+        "commodity_recommendation_source": ev.commodity_recommendation_source,
+    }
+
+
+def _iso_or_none(val: object) -> str | None:
+    if val is None:
+        return None
+    if hasattr(val, "isoformat"):
+        return val.isoformat()
+    return str(val)
+
+
+def _str_or_none(val: object) -> str | None:
+    return None if val is None else str(val)
+
+
+def _extract_competitive_source(comp_row: dict | object) -> dict[str, object]:
+    """Extract frozen provenance metadata from a `recs.recommendation` row."""
+    sc = comp_row["scope"]
+    if isinstance(sc, str):
+        sc = json.loads(sc)
+    sc_dict = sc if isinstance(sc, dict) else {}
+
+    prop = comp_row["proposal"]
+    if isinstance(prop, str):
+        prop = json.loads(prop)
+    prop_dict = prop if isinstance(prop, dict) else {}
+
+    raw_ev = comp_row.get("evidence")
+    if isinstance(raw_ev, str):
+        try:
+            raw_ev = json.loads(raw_ev)
+        except Exception:
+            raw_ev = None
+    ev_malformed = raw_ev is not None and not isinstance(raw_ev, list)
+    ev_refs: list[dict[str, object]] = []
+    if isinstance(raw_ev, list):
+        for item in raw_ev:
+            if isinstance(item, dict):
+                ev_refs.append({
+                    k: item.get(k)
+                    for k in ("kind", "label", "source", "table", "as_of", "ref", "detail", "value")
+                    if k in item
+                })
+
+    chk = (
+        comp_row.get("content_checksum")
+        or comp_row.get("recommendation_evidence_fingerprint")
+        or comp_row.get("data_fingerprint")
+    )
+    return {
+        "source_record_id": str(comp_row["id"]),
+        "source_table": "recs.recommendation",
+        "source_status": str(comp_row["status"]),
+        "source_checksum_or_fingerprint": _str_or_none(chk),
+        "content_checksum": _str_or_none(comp_row.get("content_checksum")),
+        "evidence_fingerprint": _str_or_none(comp_row.get("recommendation_evidence_fingerprint")),
+        "source_observed_at": _iso_or_none(comp_row.get("as_of_date")),
+        "expires_at": _iso_or_none(comp_row.get("expires_at")),
+        "created_at": _iso_or_none(comp_row.get("created_at")),
+        "data_snapshot_id": _str_or_none(comp_row.get("data_snapshot_id")),
+        "action_type": _str_or_none(comp_row.get("action_type")),
+        "competitor_id": _str_or_none(sc_dict.get("competitor") or sc_dict.get("competitor_id")),
+        "scope_name": _str_or_none(sc_dict.get("name")),
+        "our_pack": _str_or_none(prop_dict.get("our_pack") or sc_dict.get("our_pack")),
+        "competitor_pack": _str_or_none(prop_dict.get("competitor_pack") or sc_dict.get("competitor_pack")),
+        "current_price": _str_or_none(prop_dict.get("current_price")),
+        "competitor_price": _str_or_none(prop_dict.get("competitor_price")),
+        "proposed_price": _str_or_none(prop_dict.get("new_price") or prop_dict.get("proposed_price")),
+        "gap_pct": _str_or_none(prop_dict.get("gap_pct")),
+        "persistent_days": prop_dict.get("persistent_days"),
+        "recommended_option": _str_or_none(prop_dict.get("recommended_option")),
+        "rationale": comp_row.get("narrative") if isinstance(comp_row.get("narrative"), str) else None,
+        "evidence_refs": ev_refs,
+        "evidence_malformed": ev_malformed,
+    }
+
+
+def _extract_inventory_source(anchor_row: dict | object) -> dict[str, object]:
+    """Extract frozen provenance metadata from an `inventory.recommendation` row."""
+    return {
+        "source_record_id": str(anchor_row["recommendation_id"]),
+        "source_table": "inventory.recommendation",
+        "source_status": str(anchor_row["status"]),
+        "source_checksum_or_fingerprint": _str_or_none(anchor_row.get("evidence_fingerprint")),
+        "content_checksum": _str_or_none(anchor_row.get("content_checksum")),
+        "source_observed_at": _iso_or_none(anchor_row.get("origin_date")),
+        "expires_at": _iso_or_none(anchor_row.get("expires_at")),
+        "created_at": _iso_or_none(anchor_row.get("created_at")),
+        "run_id": _str_or_none(anchor_row.get("run_id")),
+        "agent_version": _str_or_none(anchor_row.get("agent_version")),
+        "action_type": _str_or_none(anchor_row.get("action_type")),
+        "proposed_qty": int(anchor_row["proposed_qty"]) if anchor_row.get("proposed_qty") is not None else None,
+        "residual_shortage_qty": (
+            int(anchor_row["residual_shortage_qty"])
+            if anchor_row.get("residual_shortage_qty") is not None
+            else None
+        ),
+        "case_pack_qty": int(anchor_row["case_pack_qty"]) if anchor_row.get("case_pack_qty") is not None else None,
+        "stock_feasible": bool(anchor_row["stock_feasible"]) if anchor_row.get("stock_feasible") is not None else None,
+        "risk_classification": _str_or_none(anchor_row.get("risk_classification")),
+        "financial_status": _str_or_none(anchor_row.get("financial_status")),
+        "source_location_id": _str_or_none(anchor_row.get("source_location_id")),
+        "destination_location_id": _str_or_none(anchor_row.get("destination_location_id")),
+        "explanation": anchor_row.get("explanation") if isinstance(anchor_row.get("explanation"), str) else None,
+    }
+
+
+def _extract_commodity_source(comm_row: dict | object) -> dict[str, object]:
+    """Extract frozen provenance metadata from a `commodity.cost_estimate` row."""
+    raw_codes = comm_row.get("reason_codes")
+    return {
+        "source_record_id": str(comm_row["estimate_id"]),
+        "source_table": "commodity.cost_estimate",
+        "source_status": str(comm_row["cost_status"]),
+        "source_checksum_or_fingerprint": _str_or_none(comm_row.get("evidence_fingerprint")),
+        "source_observed_at": _iso_or_none(comm_row.get("as_of_date")),
+        "created_at": _iso_or_none(comm_row.get("created_at")),
+        "commodity_id": _str_or_none(comm_row.get("commodity_id")),
+        "previous_unit_cost": _str_or_none(comm_row.get("previous_unit_cost")),
+        "projected_unit_cost": _str_or_none(comm_row.get("projected_unit_cost")),
+        "effective_saving_per_unit": _str_or_none(comm_row.get("effective_saving_per_unit")),
+        "cost_change_pct": _str_or_none(comm_row.get("cost_change_pct")),
+        "supplier_pass_through": _str_or_none(comm_row.get("supplier_pass_through")),
+        "earliest_applicable_date": _iso_or_none(comm_row.get("earliest_applicable_date")),
+        "reason_codes": [str(c) for c in raw_codes] if isinstance(raw_codes, (list, tuple)) else [],
+    }
+
+
+def _extract_commodity_recommendation_source(rec_row: dict | object) -> dict[str, object]:
+    """Extract frozen provenance metadata from a distinct `commodity.recommendation` row."""
+    raw_quotes = rec_row.get("source_quote_ids")
+    return {
+        "source_record_id": str(rec_row["recommendation_id"]),
+        "source_table": "commodity.recommendation",
+        "source_status": str(rec_row["status"]),
+        "source_checksum_or_fingerprint": _str_or_none(rec_row.get("content_checksum")),
+        "evidence_fingerprint": _str_or_none(rec_row.get("evidence_fingerprint")),
+        "source_observed_at": _iso_or_none(rec_row.get("business_date")),
+        "knowledge_cutoff": _iso_or_none(rec_row.get("knowledge_cutoff")),
+        "created_at": _iso_or_none(rec_row.get("created_at")),
+        "commodity_id": _str_or_none(rec_row.get("commodity_id")),
+        "recommended_action": _str_or_none(rec_row.get("recommended_action")),
+        "risk_classification": _str_or_none(rec_row.get("risk_classification")),
+        "evidence_quality": _str_or_none(rec_row.get("evidence_quality")),
+        "source_quote_ids": [str(q) for q in raw_quotes] if isinstance(raw_quotes, (list, tuple)) else [],
+        "rationale": rec_row.get("explanation") if isinstance(rec_row.get("explanation"), str) else None,
     }
 
 
@@ -128,27 +282,32 @@ def _resolve_transfer_plan_evidence(
     list[dict[str, object]],
     dict[str, str],
     dict[str, int],
+    dict[str, object] | None,
 ]:
     """Load and validate all lines of exactly one applicable Inventory Allocation plan."""
     anchor_row = None
     if inventory_ref_id is not None:
         anchor_row = conn.execute(text("""
-            SELECT recommendation_id, run_id, sku, world_version, scenario_id, origin_date, status
+            SELECT recommendation_id, run_id, agent_version, sku, world_version, scenario_id,
+                   source_location_id, destination_location_id, origin_date, action_type,
+                   proposed_qty, residual_shortage_qty, case_pack_qty, stock_feasible,
+                   risk_classification, financial_status, status, explanation,
+                   evidence_fingerprint, content_checksum, expires_at, created_at
             FROM inventory.recommendation
             WHERE recommendation_id = :iid
         """), {"iid": inventory_ref_id}).mappings().first()
         if anchor_row is None:
             issues.append(f"INVENTORY_REF_NOT_FOUND:{inventory_ref_id}")
-            return None, 0, None, None, None, [], {}, {}
+            return None, 0, None, None, None, [], {}, {}, None
         if anchor_row["sku"] != sku or anchor_row["world_version"] != world_version or anchor_row["scenario_id"] != scenario_id:
             issues.append(f"INVENTORY_REF_SCOPE_MISMATCH:{inventory_ref_id}")
-            return None, 0, None, None, None, [], {}, {}
+            return None, 0, None, None, None, [], {}, {}, None
         if anchor_row["origin_date"] > origin_date:
             issues.append(f"INVENTORY_REF_FUTURE_DATE:{anchor_row['origin_date']}>{origin_date}")
-            return None, 0, None, None, None, [], {}, {}
+            return None, 0, None, None, None, [], {}, {}, None
         if anchor_row["status"] not in ("PENDING", "APPROVED"):
             issues.append(f"INVENTORY_REF_INELIGIBLE_STATUS:{anchor_row['status']}")
-            return None, 0, None, None, None, [], {}, {}
+            return None, 0, None, None, None, [], {}, {}, None
         plan_run_id = UUID(str(anchor_row["run_id"]))
         resolved_inv_id: UUID | None = UUID(str(anchor_row["recommendation_id"]))
     else:
@@ -158,7 +317,11 @@ def _resolve_transfer_plan_evidence(
             loc_filter = "AND destination_location_id = :loc"
             params["loc"] = location_scope
         latest_run = conn.execute(text(f"""
-            SELECT run_id, recommendation_id
+            SELECT recommendation_id, run_id, agent_version, sku, world_version, scenario_id,
+                   source_location_id, destination_location_id, origin_date, action_type,
+                   proposed_qty, residual_shortage_qty, case_pack_qty, stock_feasible,
+                   risk_classification, financial_status, status, explanation,
+                   evidence_fingerprint, content_checksum, expires_at, created_at
             FROM inventory.recommendation
             WHERE sku = :sku AND world_version = :wv AND scenario_id = :sc
               AND origin_date <= :od AND status IN ('PENDING', 'APPROVED')
@@ -167,9 +330,12 @@ def _resolve_transfer_plan_evidence(
             LIMIT 1
         """), params).mappings().first()
         if latest_run is None:
-            return None, 0, None, None, None, [], {}, {}
+            return None, 0, None, None, None, [], {}, {}, None
+        anchor_row = latest_run
         plan_run_id = UUID(str(latest_run["run_id"]))
         resolved_inv_id = UUID(str(latest_run["recommendation_id"]))
+
+    inventory_source = _extract_inventory_source(anchor_row)
 
     loc_filter = ""
     plan_params: dict[str, object] = {
@@ -190,11 +356,11 @@ def _resolve_transfer_plan_evidence(
     """), plan_params).mappings().all()
 
     if not plan_rows:
-        return resolved_inv_id, 0, None, None, None, [], {}, {}
+        return resolved_inv_id, 0, None, None, None, [], {}, {}, inventory_source
 
     transfer_rows = [r for r in plan_rows if int(r["proposed_qty"]) > 0]
     if not transfer_rows:
-        return resolved_inv_id, 0, None, None, None, [], {}, {}
+        return resolved_inv_id, 0, None, None, None, [], {}, {}, inventory_source
 
     donor_stock_map: dict[str, int] = {}
     donor_avail_remaining: dict[str, int] = {}
@@ -360,7 +526,7 @@ def _resolve_transfer_plan_evidence(
         })
 
     if not validated_lines:
-        return resolved_inv_id, 0, None, None, None, transfer_evidence, tracked_eta_revisions, donor_stock_map
+        return resolved_inv_id, 0, None, None, None, transfer_evidence, tracked_eta_revisions, donor_stock_map, inventory_source
 
     total_qty = sum(q for _, _, q, _ in validated_lines)
     return (
@@ -372,6 +538,7 @@ def _resolve_transfer_plan_evidence(
         transfer_evidence,
         tracked_eta_revisions,
         donor_stock_map,
+        inventory_source,
     )
 
 
@@ -386,6 +553,7 @@ def load_commercial_evidence(
     competitive_ref_id: UUID | None = None,
     inventory_ref_id: UUID | None = None,
     commodity_ref_id: UUID | None = None,
+    commodity_recommendation_ref_id: UUID | None = None,
     demand_deadline: date | None = None,
 ) -> CommercialEvidence:
     """Load scoped commercial decision evidence from PostgreSQL."""
@@ -425,7 +593,9 @@ def load_commercial_evidence(
     comp_row = None
     if competitive_ref_id is not None:
         comp_row = conn.execute(text("""
-            SELECT id, agent, action_type, status, proposal, scope, as_of_date, expires_at, data_snapshot_id
+            SELECT id, agent, action_type, status, proposal, scope, evidence, narrative,
+                   as_of_date, expires_at, created_at, data_snapshot_id,
+                   content_checksum, recommendation_evidence_fingerprint, data_fingerprint
             FROM recs.recommendation
             WHERE id = :cid
         """), {"cid": competitive_ref_id}).mappings().first()
@@ -458,7 +628,9 @@ def load_commercial_evidence(
                 comp_row = None
     else:
         comp_row = conn.execute(text("""
-            SELECT id, agent, action_type, status, proposal, scope, as_of_date, expires_at, data_snapshot_id
+            SELECT id, agent, action_type, status, proposal, scope, evidence, narrative,
+                   as_of_date, expires_at, created_at, data_snapshot_id,
+                   content_checksum, recommendation_evidence_fingerprint, data_fingerprint
             FROM recs.recommendation
             WHERE agent = 'competitive'
               AND scope->>'sku' = :sku
@@ -473,8 +645,10 @@ def load_commercial_evidence(
 
     match_price: Decimal | None = None
     resolved_comp_id: UUID | None = None
+    competitive_source: dict[str, object] | None = None
     if comp_row is not None:
         resolved_comp_id = UUID(str(comp_row["id"]))
+        competitive_source = _extract_competitive_source(comp_row)
         act = str(comp_row["action_type"])
         prop = comp_row["proposal"]
         if isinstance(prop, str):
@@ -503,6 +677,7 @@ def load_commercial_evidence(
         transfer_evidence,
         tracked_eta_revisions,
         donor_stock_map,
+        inventory_source,
     ) = _resolve_transfer_plan_evidence(
         conn,
         sku=sku,
@@ -575,7 +750,10 @@ def load_commercial_evidence(
     comm_row = None
     if commodity_ref_id is not None:
         comm_row = conn.execute(text("""
-            SELECT estimate_id, projected_unit_cost, cost_status
+            SELECT estimate_id, commodity_id, as_of_date, previous_unit_cost,
+                   projected_unit_cost, effective_saving_per_unit, cost_change_pct,
+                   earliest_applicable_date, supplier_pass_through, cost_status,
+                   reason_codes, evidence_fingerprint, created_at
             FROM commodity.cost_estimate
             WHERE estimate_id = :eid AND sku = :sku
               AND world_version = :wv AND scenario_id = :sc
@@ -586,7 +764,10 @@ def load_commercial_evidence(
         }).mappings().first()
     else:
         comm_row = conn.execute(text("""
-            SELECT estimate_id, projected_unit_cost, cost_status
+            SELECT estimate_id, commodity_id, as_of_date, previous_unit_cost,
+                   projected_unit_cost, effective_saving_per_unit, cost_change_pct,
+                   earliest_applicable_date, supplier_pass_through, cost_status,
+                   reason_codes, evidence_fingerprint, created_at
             FROM commodity.cost_estimate
             WHERE sku = :sku AND world_version = :wv AND scenario_id = :sc
               AND as_of_date <= :od AND earliest_applicable_date <= :od AND cost_status = 'ESTIMATE'
@@ -598,6 +779,33 @@ def load_commercial_evidence(
         missing.append(f"INVALID_COMMODITY_REF:{commodity_ref_id}")
     resolved_comm_id: UUID | None = UUID(str(comm_row["estimate_id"])) if comm_row is not None else None
     projected_unit_cost: Decimal | None = Decimal(str(comm_row["projected_unit_cost"])) if comm_row is not None else None
+    commodity_source: dict[str, object] | None = (
+        _extract_commodity_source(comm_row) if comm_row is not None else None
+    )
+
+    # Distinct optional commodity.recommendation reference (never substituted into commodity_ref_id!)
+    commodity_recommendation_source: dict[str, object] | None = None
+    if commodity_recommendation_ref_id is not None:
+        comm_rec_row = conn.execute(text("""
+            SELECT recommendation_id, agent_run_id, commodity_id, sku, world_version,
+                   scenario_id, business_date, knowledge_cutoff, source_quote_ids,
+                   recommended_action, risk_classification, status, explanation,
+                   evidence_quality, evidence_fingerprint, content_checksum, created_at
+            FROM commodity.recommendation
+            WHERE recommendation_id = :crid
+              AND sku = :sku AND world_version = :wv AND scenario_id = :sc
+              AND business_date <= :od
+        """), {
+            "crid": commodity_recommendation_ref_id,
+            "sku": sku,
+            "wv": world_version,
+            "sc": scenario_id,
+            "od": origin_date,
+        }).mappings().first()
+        if comm_rec_row is not None:
+            commodity_recommendation_source = _extract_commodity_recommendation_source(comm_rec_row)
+        else:
+            issues.append(f"COMMODITY_RECOMMENDATION_REF_NOT_FOUND_OR_SCOPED:{commodity_recommendation_ref_id}")
 
     # Per-store daily forecast resolution BEFORE summing (never mix historical store map with forecast total!)
     demand_store_ids = (
@@ -747,4 +955,8 @@ def load_commercial_evidence(
         evidence_issues=tuple(issues),
         evidence_origin="POSTGRESQL",
         missing_reasons=tuple(missing),
+        competitive_source=competitive_source,
+        inventory_source=inventory_source,
+        commodity_source=commodity_source,
+        commodity_recommendation_source=commodity_recommendation_source,
     )

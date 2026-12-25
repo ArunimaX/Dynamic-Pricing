@@ -400,10 +400,18 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
+        from engines.commercial_provenance import normalize_agent_contributions_from_row
+
         row = commercial_decision_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commercial recommendation not found")
-        return {**row, "data_classification": "ESTIMATE"}
+        provenance = normalize_agent_contributions_from_row(row)
+        return {
+            **row,
+            "provenance_schema_version": provenance["snapshot_schema_version"],
+            "agent_contributions": provenance["agent_contributions"],
+            "data_classification": "ESTIMATE",
+        }
 
     @app.get("/api/commercial/recommendations/{rec_id}/alternatives")
     def commercial_recommendation_alternatives(
@@ -420,9 +428,12 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
+        from engines.commercial_provenance import normalize_agent_contributions_from_row
+
         row = commercial_decision_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commercial recommendation not found")
+        provenance = normalize_agent_contributions_from_row(row)
         return {
             "recommendation_id": str(rec_id),
             "world_version": row["world_version"],
@@ -437,6 +448,8 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "content_checksum": row["content_checksum"],
             "assumptions": row["assumptions"],
             "evidence_snapshot": row.get("evidence_snapshot") or {},
+            "provenance_schema_version": provenance["snapshot_schema_version"],
+            "agent_contributions": provenance["agent_contributions"],
             "data_classification": "ESTIMATE",
         }
 

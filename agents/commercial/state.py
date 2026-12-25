@@ -49,3 +49,7 @@ class CommercialAgentState(TypedDict, total=False):
     evidence_issues: tuple[str, ...] | None
     evidence_origin: str | None
     reconciliation: dict[str, object] | None
+    competitive_source: dict[str, object] | None
+    inventory_source: dict[str, object] | None
+    commodity_source: dict[str, object] | None
+    commodity_recommendation_source: dict[str, object] | None
