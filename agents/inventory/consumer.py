@@ -44,14 +44,31 @@ def handle_inventory_event(conn: Connection, envelope: EventEnvelope) -> str:
 
     world_version = envelope.world_version
     if not world_version:
-        world_version = conn.execute(
-            text("SELECT world_version FROM core.product WHERE sku = :sku LIMIT 1"),
-            {"sku": sku},
-        ).scalar()
+        wvs = [
+            str(r[0])
+            for r in conn.execute(
+                text("SELECT DISTINCT world_version FROM core.product WHERE sku = :sku ORDER BY world_version"),
+                {"sku": sku},
+            ).all()
+        ]
+        if len(wvs) == 1:
+            world_version = wvs[0]
+        elif len(wvs) > 1:
+            return f"AMBIGUOUS_WORLD_VERSION:{sku}:{envelope.event_id}"
     if not world_version:
         return f"SKIPPED_NO_WORLD_VERSION:{envelope.event_id}"
 
     origin_date = envelope.occurred_at.date()
+    # Phase 3-R3 (R3-05): preserve authoritative business as_of_date from upstream competitive rec
+    if envelope.event_type == "competitive.recommendation.created.v1":
+        rec_id = getattr(payload, "recommendation_id", None)
+        if rec_id is not None:
+            auth_date = conn.execute(
+                text("SELECT as_of_date FROM recs.recommendation WHERE id = :id"),
+                {"id": rec_id},
+            ).scalar()
+            if auth_date is not None:
+                origin_date = auth_date
     ev = load_allocation_evidence(
         conn,
         sku=sku,
@@ -70,6 +87,7 @@ def handle_inventory_event(conn: Connection, envelope: EventEnvelope) -> str:
         donors=ev.donors,
         recipients=ev.recipients,
         case_pack_qty=ev.case_pack_qty,
+        allowed_edges=ev.allowed_edges,
     )
     recs = st["recommendations"]
     inventory_recommendation_store.persist_agent_run(

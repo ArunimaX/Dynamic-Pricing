@@ -151,28 +151,51 @@ def run_benchmark(seed: int = 42, days: int = 730, holdout_days: int = 28) -> di
             "cumulative_bias": round(sm_cum.bias, 5) if sm_cum.bias is not None else None,
         }
 
-    # Evaluate Ridge profiles A/B/C on the exact same frozen 28-day holdout using horizon-14 refit
+    # Phase 3-R3 (R3-07): Fair 28-day frozen holdout for Ridge A/B/C via direct horizon models h=1..holdout_days
     full_sales_lookup = {
         (o.sku, o.store_id, o.business_date): float(o.observed_sales_units)
         for o in panel if o.observed_sales_units is not None
     }
-    feat_h = build_feature_frame(panel, horizon_days=1, origin_cutoff=pre_cutoff)
-    feat_h["y"] = [full_sales_lookup.get((r.sku, r.store_id, r.target_date), np.nan) for r in feat_h.itertuples(index=False)]
-    valid_h = feat_h.dropna(subset=["y"])
-    tr_h = valid_h[valid_h["target_date"] < holdout_start]
-    va_h = valid_h[(valid_h["origin_date"] == pre_cutoff) & (valid_h["target_date"] >= holdout_start)]
-    if len(tr_h) >= 100 and len(va_h) > 0:
-        va_h_sorted = va_h.sort_values(["sku", "store_id", "target_date"])
-        y_va = va_h_sorted["y"].to_numpy()
-        for prof in ("A_demand_calendar", "B_demand_calendar_price", "C_full_availability"):
-            rm = fit_ridge(tr_h, tr_h["y"].to_numpy(), profile_name=prof, horizon_days=1, alpha=10.0)
-            p_arr, _ = predict_ridge(rm, va_h_sorted)
-            sm = compute_metrics(model_id=rm.model_id, horizon_days=1, actual=y_va, forecast=p_arr)
-            holdout_metrics[rm.model_id] = {
-                "mae": round(sm.mae, 4), "rmse": round(sm.rmse, 4),
-                "wape": round(sm.wape, 5), "bias": round(sm.bias, 5), "n_eval": sm.n_obs,
-                "eval_note": "1-step frozen holdout origin=pre_cutoff",
-            }
+    ridge_acts: dict[str, list[float]] = {p: [] for p in ("A_demand_calendar", "B_demand_calendar_price", "C_full_availability")}
+    ridge_preds: dict[str, list[float]] = {p: [] for p in ridge_acts}
+    ridge_cum_a: dict[str, dict[tuple[str, str], float]] = {p: {} for p in ridge_acts}
+    ridge_cum_p: dict[str, dict[tuple[str, str], float]] = {p: {} for p in ridge_acts}
+    for h_step in range(1, holdout_days + 1):
+        feat_h = build_feature_frame(panel, horizon_days=h_step, origin_cutoff=pre_cutoff)
+        feat_h["y"] = [full_sales_lookup.get((r.sku, r.store_id, r.target_date), np.nan) for r in feat_h.itertuples(index=False)]
+        valid_h = feat_h.dropna(subset=["y"])
+        tr_h = valid_h[valid_h["target_date"] < holdout_start]
+        va_h = valid_h[(valid_h["origin_date"] == pre_cutoff) & (valid_h["target_date"] == pre_cutoff + timedelta(days=h_step))].sort_values(["sku", "store_id"])
+        if len(tr_h) < 100 or len(va_h) == 0:
+            continue
+        y_va = va_h["y"].to_numpy()
+        for prof in ridge_acts:
+            rm = fit_ridge(tr_h, tr_h["y"].to_numpy(), profile_name=prof, horizon_days=h_step, alpha=10.0)
+            p_arr, _ = predict_ridge(rm, va_h)
+            ridge_acts[prof].extend(y_va.tolist())
+            ridge_preds[prof].extend(p_arr.tolist())
+            for row, a_v, p_v in zip(va_h.itertuples(index=False), y_va.tolist(), p_arr.tolist()):
+                k = (row.sku, row.store_id)
+                ridge_cum_a[prof][k] = ridge_cum_a[prof].get(k, 0.0) + a_v
+                ridge_cum_p[prof][k] = ridge_cum_p[prof].get(k, 0.0) + p_v
+    for prof in ridge_acts:
+        if not ridge_acts[prof]:
+            continue
+        mid = f"ridge_{prof}"
+        sm = compute_metrics(model_id=mid, horizon_days=holdout_days, actual=np.asarray(ridge_acts[prof]), forecast=np.asarray(ridge_preds[prof]))
+        keys_c = sorted(ridge_cum_a[prof])
+        sm_cum = compute_metrics(
+            model_id=mid, horizon_days=holdout_days,
+            actual=np.asarray([ridge_cum_a[prof][k] for k in keys_c]),
+            forecast=np.asarray([ridge_cum_p[prof][k] for k in keys_c]),
+        )
+        holdout_metrics[mid] = {
+            "mae": round(sm.mae, 4), "rmse": round(sm.rmse, 4),
+            "wape": round(sm.wape, 5), "bias": round(sm.bias, 5), "n_eval": sm.n_obs,
+            "cumulative_wape": round(sm_cum.wape, 5) if sm_cum.wape is not None else None,
+            "cumulative_bias": round(sm_cum.bias, 5) if sm_cum.bias is not None else None,
+            "eval_note": f"direct multi-step frozen holdout h=1..{holdout_days} origin=pre_cutoff",
+        }
 
     return {
         "world_version": wv,

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
-from agents.commercial.data import load_commercial_evidence
+from agents.commercial.data import evidence_to_commercial_kwargs, load_commercial_evidence
 from agents.commercial.graph import AGENT_VERSION, POLICY_VERSION, run_commercial_agent
 from contracts.events import EventEnvelope
 from infra import commercial_decision_store
@@ -18,6 +18,8 @@ COMMERCIAL_SUBSCRIBED_EVENTS: tuple[str, ...] = (
     "competitive.recommendation.created.v1",
     "inventory.recommendation.created.v1",
     "inventory.recommendation.decided.v1",
+    "commodity.cost_estimated.v1",
+    "commodity.recommendation.created.v1",
 )
 
 
@@ -45,21 +47,65 @@ def handle_commercial_event(conn: Connection, envelope: EventEnvelope) -> str:
 
     world_version = envelope.world_version
     if not world_version:
-        world_version = conn.execute(
-            text("SELECT world_version FROM core.product WHERE sku = :sku LIMIT 1"),
-            {"sku": sku},
-        ).scalar()
+        wvs = [
+            str(r[0])
+            for r in conn.execute(
+                text("SELECT DISTINCT world_version FROM core.product WHERE sku = :sku ORDER BY world_version"),
+                {"sku": sku},
+            ).all()
+        ]
+        if len(wvs) == 1:
+            world_version = wvs[0]
+        elif len(wvs) > 1:
+            return f"AMBIGUOUS_WORLD_VERSION:{sku}:{envelope.event_id}"
     if not world_version:
         return f"SKIPPED_NO_WORLD_VERSION:{envelope.event_id}"
 
     comp_ref: UUID | None = None
     inv_ref: UUID | None = None
+    comm_ref: UUID | None = None
     if envelope.event_type == "competitive.recommendation.created.v1":
         comp_ref = getattr(payload, "recommendation_id", None)
     elif envelope.event_type in ("inventory.recommendation.created.v1", "inventory.recommendation.decided.v1"):
         inv_ref = getattr(payload, "recommendation_id", None)
+    elif envelope.event_type == "commodity.cost_estimated.v1":
+        comm_ref = getattr(payload, "estimate_id", None)
 
     origin_date = envelope.occurred_at.date()
+    # Phase 3-R3 (R3-05): preserve authoritative business as_of_date from upstream specialist records
+    if comp_ref is not None:
+        auth_date = conn.execute(
+            text("SELECT as_of_date FROM recs.recommendation WHERE id = :id"),
+            {"id": comp_ref},
+        ).scalar()
+        if auth_date is not None:
+            origin_date = auth_date
+    elif inv_ref is not None:
+        auth_date = conn.execute(
+            text("SELECT origin_date FROM inventory.recommendation WHERE recommendation_id = :id"),
+            {"id": inv_ref},
+        ).scalar()
+        if auth_date is not None:
+            origin_date = auth_date
+    elif comm_ref is not None:
+        auth_date = conn.execute(
+            text("SELECT as_of_date FROM commodity.cost_estimate WHERE estimate_id = :id"),
+            {"id": comm_ref},
+        ).scalar()
+        if auth_date is not None:
+            origin_date = auth_date
+    elif envelope.event_type == "commodity.recommendation.created.v1":
+        comm_rec_id = getattr(payload, "recommendation_id", None)
+        if comm_rec_id is not None:
+            auth_date = conn.execute(
+                text("SELECT business_date FROM commodity.recommendation WHERE recommendation_id = :id"),
+                {"id": comm_rec_id},
+            ).scalar()
+            if auth_date is not None:
+                origin_date = auth_date
+    # Serialize generation with approvals and inventory or cost revisions.
+    from infra.inventory_store import lock_skus
+    lock_skus(conn, [sku])
     ev = load_commercial_evidence(
         conn,
         sku=sku,
@@ -68,29 +114,12 @@ def handle_commercial_event(conn: Connection, envelope: EventEnvelope) -> str:
         origin_date=origin_date,
         competitive_ref_id=comp_ref,
         inventory_ref_id=inv_ref,
+        commodity_ref_id=comm_ref,
     )
-    if not ev.found or ev.category is None or ev.current_price is None or ev.match_price is None or ev.unit_cost is None or ev.available_inventory is None:
+    if not ev.found or ev.category is None or ev.current_price is None or ev.match_price is None or ev.unit_cost is None or ev.available_inventory is None or ev.hold_demand is None:
         return f"INSUFFICIENT_EVIDENCE:{sku}:{envelope.event_id}"
 
-    st = run_commercial_agent(
-        sku=ev.sku,
-        category=ev.category,
-        world_version=ev.world_version,
-        scenario_id=ev.scenario_id,
-        location_scope=ev.location_scope,
-        origin_date=ev.origin_date,
-        current_price=ev.current_price,
-        match_price=ev.match_price,
-        unit_cost=ev.unit_cost,
-        hold_demand=ev.hold_demand or 0,
-        match_demand=ev.match_demand or 0,
-        available_inventory=ev.available_inventory,
-        transfer_qty=ev.transfer_qty,
-        transfer_cost_low=ev.transfer_cost_low,
-        transfer_cost_high=ev.transfer_cost_high,
-        competitive_ref_id=ev.competitive_ref_id,
-        inventory_ref_id=ev.inventory_ref_id,
-    )
+    st = run_commercial_agent(**evidence_to_commercial_kwargs(ev))
     rec = st["recommendation"]
     commercial_decision_store.persist_agent_run(
         conn,

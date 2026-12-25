@@ -4,7 +4,7 @@ from datetime import date
 import json
 import os
 
-from agents.commercial.data import load_commercial_evidence
+from agents.commercial.data import evidence_to_commercial_kwargs, load_commercial_evidence
 from agents.commercial.graph import run_commercial_agent
 from infra import commercial_decision_store
 from infra.db import get_engine
@@ -34,7 +34,7 @@ def main() -> None:
             location_scope=args.location_scope,
         )
 
-    if not ev.found or ev.category is None or ev.current_price is None or ev.match_price is None or ev.unit_cost is None or ev.available_inventory is None:
+    if not ev.found or ev.category is None or ev.current_price is None or ev.match_price is None or ev.unit_cost is None or ev.available_inventory is None or ev.hold_demand is None:
         print(json.dumps({
             "status": "INSUFFICIENT_EVIDENCE",
             "sku": args.sku,
@@ -46,25 +46,7 @@ def main() -> None:
         }, indent=2, sort_keys=True))
         return
 
-    st = run_commercial_agent(
-        sku=ev.sku,
-        category=ev.category,
-        world_version=ev.world_version,
-        scenario_id=ev.scenario_id,
-        location_scope=ev.location_scope,
-        origin_date=ev.origin_date,
-        current_price=ev.current_price,
-        match_price=ev.match_price,
-        unit_cost=ev.unit_cost,
-        hold_demand=ev.hold_demand or 0,
-        match_demand=ev.match_demand or 0,
-        available_inventory=ev.available_inventory,
-        transfer_qty=ev.transfer_qty,
-        transfer_cost_low=ev.transfer_cost_low,
-        transfer_cost_high=ev.transfer_cost_high,
-        competitive_ref_id=ev.competitive_ref_id,
-        inventory_ref_id=ev.inventory_ref_id,
-    )
+    st = run_commercial_agent(**evidence_to_commercial_kwargs(ev))
     rec = st["recommendation"]
     persisted = None
     if args.persist and not args.dry_run:

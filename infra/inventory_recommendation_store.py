@@ -1,6 +1,7 @@
 """PostgreSQL persistence, transactional approvals & queries for Phase 2D Inventory Agent."""
 from datetime import UTC, datetime
 import json
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,6 +14,7 @@ from contracts.events import (
 )
 from contracts.inventory_recommendations import InventoryRecommendation
 from infra import audit
+from infra.inventory_store import lock_skus
 from infra.events.store import publish_event
 
 
@@ -63,6 +65,7 @@ def persist_recommendation(
     publish_outbox: bool = True,
 ) -> tuple[str, UUID]:
     """Persist inventory recommendation idempotently with atomic outbox event."""
+    lock_skus(conn, [rec.sku])
     existing = conn.execute(text("""
         SELECT recommendation_id, world_version, scenario_id, sku, source_location_id,
                destination_location_id, origin_date, action_type, proposed_qty,
@@ -179,15 +182,16 @@ def resolve_donor_available_qty(
     Subtracts active `inventory.reservation` quantities.
     Raises `InventoryRecConflict` when no authoritative stock evidence exists (fail closed).
     """
+    cutoff = datetime.combine(origin_date, datetime.max.time(), tzinfo=UTC)
     mv_row = conn.execute(text("""
         SELECT COUNT(*)::int AS cnt, COALESCE(SUM(quantity), 0)::int AS bal
         FROM inventory.stock_movement
         WHERE world_version = :wv AND scenario_id = :sc
           AND sku = :sku AND location_id = :src
-          AND business_date <= :od
+          AND business_date <= :od AND available_at <= :cutoff
     """), {
         "wv": world_version, "sc": scenario_id,
-        "sku": sku, "src": source_location_id, "od": origin_date,
+        "sku": sku, "src": source_location_id, "od": origin_date, "cutoff": cutoff,
     }).mappings().one()
 
     if int(mv_row["cnt"]) > 0:
@@ -213,10 +217,13 @@ def resolve_donor_available_qty(
         FROM inventory.reservation
         WHERE world_version = :wv AND scenario_id = :sc
           AND sku = :sku AND location_id = :src
-          AND status = 'ACTIVE'
+          AND available_at <= :cutoff
+          AND (expires_at IS NULL OR expires_at > :cutoff)
+          AND (released_available_at IS NULL OR released_available_at > :cutoff)
+          AND (consumed_available_at IS NULL OR consumed_available_at > :cutoff)
     """), {
         "wv": world_version, "sc": scenario_id,
-        "sku": sku, "src": source_location_id,
+        "sku": sku, "src": source_location_id, "cutoff": cutoff,
     }).scalar_one())
 
     return max(0, physical - reserved)
@@ -229,6 +236,7 @@ def decide_recommendation(
     outcome: str,
     actor_id: str,
     actor_role: str,
+    authorize_category: Callable[[str | None], None] | None = None,
     reason: str,
     shown_checksum: str,
     acknowledge_unvalidated_assumptions: bool = False,
@@ -246,11 +254,23 @@ def decide_recommendation(
         raise ValueError(f"invalid outcome: {outcome}")
     now = datetime.now(UTC)
     with engine.begin() as conn:
+        sku = conn.execute(text(
+            "SELECT sku FROM inventory.recommendation WHERE recommendation_id = :id"
+        ), {"id": recommendation_id}).scalar_one_or_none()
+        if sku is not None:
+            lock_skus(conn, [sku])
         row = conn.execute(text("""
             SELECT * FROM inventory.recommendation WHERE recommendation_id = :id FOR UPDATE
         """), {"id": recommendation_id}).mappings().first()
         if row is None:
             raise InventoryRecNotFound(f"inventory recommendation {recommendation_id} not found")
+        if authorize_category is not None:
+            # Bind category authority to the locked recommendation and product.
+            category = conn.execute(text("""
+                SELECT category FROM core.product
+                WHERE sku = :sku AND world_version = :wv FOR SHARE
+            """), {"sku": row["sku"], "wv": row["world_version"]}).scalar_one_or_none()
+            authorize_category(category)
         if row["status"] != "PENDING":
             raise InventoryRecConflict(f"recommendation already in terminal state {row['status']}")
         if row["expires_at"] < now:

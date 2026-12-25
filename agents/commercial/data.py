@@ -1,17 +1,28 @@
-"""PostgreSQL-backed evidence acquisition for the Commercial Decision Agent (Phase 2E-F, F07).
+"""PostgreSQL-backed evidence acquisition for the Commercial Decision Agent (Phase 3-R6).
 
 Rules:
 - Never imports other agents or `mockworld`.
 - Never uses unscoped `ORDER BY created_at DESC LIMIT 1`.
-- Links commercial decisions strictly to scoped specialist recommendations in PostgreSQL.
+- Never drops transfer lines while retaining orphaned `transfer_qty > 0`.
+- Never uses `stock_feasible` as `arrives_in_time` (uses dated ETA vs demand deadline).
+- Resolves donor stock via the shared ledger-then-snapshot hierarchy, subtracting active
+  reservations and active planning commitments (excluding the current plan itself).
+- Resolves daily forecasts by store BEFORE summing so `sum(location_demand) == hold_demand`.
+- Never treats missing forecast or sales rows as observed zero.
 """
 from dataclasses import dataclass
-from datetime import date
-from decimal import Decimal
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from uuid import UUID
 
 from sqlalchemy import Connection, text
+
+
+from infra.planning_evidence import (
+    business_cutoff, _round_units, _resolve_location_stock_and_holds,
+    resolve_eligible_forecast_window,
+)
 
 
 @dataclass(frozen=True)
@@ -34,7 +45,334 @@ class CommercialEvidence:
     transfer_cost_high: Decimal | None
     competitive_ref_id: UUID | None
     inventory_ref_id: UUID | None
-    missing_reasons: tuple[str, ...]
+    commodity_ref_id: UUID | None = None
+    projected_unit_cost: Decimal | None = None
+    forecast_source: str = "TRAILING_7D_FALLBACK"
+    forecast_run_id: UUID | None = None
+    location_stock: dict[str, int] | None = None
+    location_demand: dict[str, int] | None = None
+    match_location_demand: dict[str, int] | None = None
+    demand_basis: str = "MISSING_DEMAND_EVIDENCE"
+    forecast_fallback_stores: tuple[str, ...] = ()
+    forecast_missing_periods: dict[str, int] | None = None
+    forecast_coverage_by_store: dict[str, dict[str, object]] | None = None
+    price_response_basis: str = "CONSTANT_DEMAND_NO_ELASTICITY_DIAGNOSTIC"
+    demand_deadline: date | None = None
+    transfer_lines: list[tuple[str, str, int, bool]] | None = None
+    transfer_evidence: list[dict[str, object]] | None = None
+    tracked_eta_revisions: dict[str, str] | None = None
+    evidence_issues: tuple[str, ...] = ()
+    evidence_origin: str = "POSTGRESQL"
+    missing_reasons: tuple[str, ...] = ()
+
+
+def evidence_to_commercial_kwargs(ev: CommercialEvidence) -> dict:
+    """Shared validated adapter converting CommercialEvidence to run_commercial_agent kwargs."""
+    return {
+        "sku": ev.sku,
+        "category": ev.category,
+        "world_version": ev.world_version,
+        "scenario_id": ev.scenario_id,
+        "location_scope": ev.location_scope,
+        "origin_date": ev.origin_date,
+        "current_price": ev.current_price,
+        "match_price": ev.match_price,
+        "unit_cost": ev.unit_cost,
+        "hold_demand": ev.hold_demand if ev.hold_demand is not None else 0,
+        "match_demand": ev.match_demand if ev.match_demand is not None else 0,
+        "available_inventory": ev.available_inventory,
+        "transfer_qty": ev.transfer_qty,
+        "transfer_cost_low": ev.transfer_cost_low,
+        "transfer_cost_high": ev.transfer_cost_high,
+        "competitive_ref_id": ev.competitive_ref_id,
+        "inventory_ref_id": ev.inventory_ref_id,
+        "commodity_ref_id": ev.commodity_ref_id,
+        "projected_unit_cost": ev.projected_unit_cost,
+        "forecast_source": ev.forecast_source,
+        "forecast_run_id": ev.forecast_run_id,
+        "location_stock": ev.location_stock,
+        "location_demand": ev.location_demand,
+        "match_location_demand": ev.match_location_demand,
+        "demand_basis": ev.demand_basis,
+        "forecast_fallback_stores": ev.forecast_fallback_stores,
+        "forecast_missing_periods": ev.forecast_missing_periods,
+        "forecast_coverage_by_store": ev.forecast_coverage_by_store,
+        "price_response_basis": ev.price_response_basis,
+        "demand_deadline": ev.demand_deadline,
+        "transfer_lines": ev.transfer_lines,
+        "transfer_evidence": ev.transfer_evidence,
+        "tracked_eta_revisions": ev.tracked_eta_revisions,
+        "evidence_issues": ev.evidence_issues,
+        "evidence_origin": ev.evidence_origin,
+    }
+
+
+def _resolve_transfer_plan_evidence(
+    conn: Connection,
+    *,
+    sku: str,
+    world_version: str,
+    scenario_id: str,
+    origin_date: date,
+    location_scope: str,
+    demand_deadline: date,
+    inventory_ref_id: UUID | None,
+    missing: list[str],
+    issues: list[str],
+) -> tuple[
+    UUID | None,
+    int,
+    Decimal | None,
+    Decimal | None,
+    list[tuple[str, str, int, bool]] | None,
+    list[dict[str, object]],
+    dict[str, str],
+    dict[str, int],
+]:
+    """Load and validate all lines of exactly one applicable Inventory Allocation plan."""
+    anchor_row = None
+    if inventory_ref_id is not None:
+        anchor_row = conn.execute(text("""
+            SELECT recommendation_id, run_id, sku, world_version, scenario_id, origin_date, status
+            FROM inventory.recommendation
+            WHERE recommendation_id = :iid
+        """), {"iid": inventory_ref_id}).mappings().first()
+        if anchor_row is None:
+            issues.append(f"INVENTORY_REF_NOT_FOUND:{inventory_ref_id}")
+            return None, 0, None, None, None, [], {}, {}
+        if anchor_row["sku"] != sku or anchor_row["world_version"] != world_version or anchor_row["scenario_id"] != scenario_id:
+            issues.append(f"INVENTORY_REF_SCOPE_MISMATCH:{inventory_ref_id}")
+            return None, 0, None, None, None, [], {}, {}
+        if anchor_row["origin_date"] > origin_date:
+            issues.append(f"INVENTORY_REF_FUTURE_DATE:{anchor_row['origin_date']}>{origin_date}")
+            return None, 0, None, None, None, [], {}, {}
+        if anchor_row["status"] not in ("PENDING", "APPROVED"):
+            issues.append(f"INVENTORY_REF_INELIGIBLE_STATUS:{anchor_row['status']}")
+            return None, 0, None, None, None, [], {}, {}
+        plan_run_id = UUID(str(anchor_row["run_id"]))
+        resolved_inv_id: UUID | None = UUID(str(anchor_row["recommendation_id"]))
+    else:
+        loc_filter = ""
+        params: dict[str, object] = {"sku": sku, "wv": world_version, "sc": scenario_id, "od": origin_date}
+        if location_scope != "NATIONAL":
+            loc_filter = "AND destination_location_id = :loc"
+            params["loc"] = location_scope
+        latest_run = conn.execute(text(f"""
+            SELECT run_id, recommendation_id
+            FROM inventory.recommendation
+            WHERE sku = :sku AND world_version = :wv AND scenario_id = :sc
+              AND origin_date <= :od AND status IN ('PENDING', 'APPROVED')
+              {loc_filter}
+            ORDER BY origin_date DESC, created_at DESC, run_id, recommendation_id
+            LIMIT 1
+        """), params).mappings().first()
+        if latest_run is None:
+            return None, 0, None, None, None, [], {}, {}
+        plan_run_id = UUID(str(latest_run["run_id"]))
+        resolved_inv_id = UUID(str(latest_run["recommendation_id"]))
+
+    loc_filter = ""
+    plan_params: dict[str, object] = {
+        "run_id": plan_run_id, "sku": sku, "wv": world_version, "sc": scenario_id, "od": origin_date,
+    }
+    if location_scope != "NATIONAL":
+        loc_filter = "AND destination_location_id = :loc"
+        plan_params["loc"] = location_scope
+
+    plan_rows = conn.execute(text(f"""
+        SELECT recommendation_id, run_id, source_location_id, destination_location_id,
+               origin_date, action_type, proposed_qty, case_pack_qty, status, impact
+        FROM inventory.recommendation
+        WHERE run_id = :run_id AND sku = :sku AND world_version = :wv AND scenario_id = :sc
+          AND origin_date <= :od AND status IN ('PENDING', 'APPROVED')
+          {loc_filter}
+        ORDER BY destination_location_id, source_location_id NULLS LAST, recommendation_id
+    """), plan_params).mappings().all()
+
+    if not plan_rows:
+        return resolved_inv_id, 0, None, None, None, [], {}, {}
+
+    transfer_rows = [r for r in plan_rows if int(r["proposed_qty"]) > 0]
+    if not transfer_rows:
+        return resolved_inv_id, 0, None, None, None, [], {}, {}
+
+    donor_stock_map: dict[str, int] = {}
+    donor_avail_remaining: dict[str, int] = {}
+    validated_lines: list[tuple[str, str, int, bool]] = []
+    transfer_evidence: list[dict[str, object]] = []
+    tracked_eta_revisions: dict[str, str] = {}
+    all_costs_known = True
+    total_cost_lo = Decimal("0.00")
+    total_cost_hi = Decimal("0.00")
+
+    # Check shared lane capacity across ALL validated lines sharing the same (src, dst) lane
+    lane_used_qty: dict[str, int] = {}
+    for r in transfer_rows:
+        rec_id_str = str(r["recommendation_id"])
+        src = r["source_location_id"]
+        dst = str(r["destination_location_id"])
+        qty = int(r["proposed_qty"])
+        if not src or str(src) == dst:
+            issues.append(f"INVALID_TRANSFER_LINE_SCOPE:{rec_id_str}")
+            continue
+        src_id = str(src)
+
+        if src_id not in donor_avail_remaining:
+            phys, resv, comm_out, src_label = _resolve_location_stock_and_holds(
+                conn, sku=sku, location_id=src_id,
+                world_version=world_version, scenario_id=scenario_id,
+                origin_date=origin_date, exclude_plan_run_id=plan_run_id,
+            )
+            if phys is None:
+                issues.append(f"MISSING_DONOR_STOCK:{src_id}")
+                missing.append(f"MISSING_DONOR_STOCK:{src_id}")
+                donor_avail_remaining[src_id] = -1  # sentinel for missing
+            else:
+                usable = max(0, phys - resv - comm_out)
+                donor_stock_map[src_id] = usable
+                donor_avail_remaining[src_id] = usable
+                transfer_evidence.append({
+                    "kind": "DONOR_STOCK_CHECK",
+                    "location_id": src_id,
+                    "physical_stock": phys,
+                    "active_reserved": resv,
+                    "active_committed_out": comm_out,
+                    "usable_donor_stock": usable,
+                    "source": src_label,
+                })
+
+        if donor_avail_remaining[src_id] < 0:
+            continue
+        if qty > donor_avail_remaining[src_id]:
+            issues.append(f"DONOR_CAPACITY_EXCEEDED:{src_id}:need={qty}:avail={donor_avail_remaining[src_id]}")
+            continue
+
+        lane = conn.execute(text("""
+            SELECT lane_id, lead_time_days, max_capacity_units, case_pack_units,
+                   unit_transfer_cost, is_active
+            FROM inventory.transfer_lane
+            WHERE world_version = :wv AND scenario_id = :sc
+              AND origin_location_id = :src AND destination_location_id = :dst
+        """), {"wv": world_version, "sc": scenario_id, "src": src_id, "dst": dst}).mappings().first()
+
+        if lane is None or not bool(lane["is_active"]):
+            issues.append(f"TRANSFER_LANE_UNAVAILABLE:{src_id}->{dst}")
+            continue
+        case_pack = int(lane["case_pack_units"])
+        if case_pack > 1 and qty % case_pack != 0:
+            issues.append(f"TRANSFER_CASE_PACK_VIOLATION:{src_id}->{dst}:qty={qty}:pack={case_pack}")
+            continue
+        max_cap = int(lane["max_capacity_units"]) if lane["max_capacity_units"] is not None else None
+        lane_id_str = str(lane["lane_id"])
+        already_on_lane = lane_used_qty.get(lane_id_str, 0)
+        if max_cap is not None and already_on_lane + qty > max_cap:
+            issues.append(f"TRANSFER_LANE_CAPACITY_EXCEEDED:{src_id}->{dst}:qty={already_on_lane + qty}:cap={max_cap}")
+            continue
+
+        # Actual ETA vs demand_deadline (NEVER use stock_feasible as arrives_in_time!)
+        ship = conn.execute(text("""
+            SELECT s.shipment_id, r.revision_id, r.expected_arrival, r.status
+            FROM inventory.inbound_shipment s
+            JOIN LATERAL (
+                SELECT revision_id, expected_arrival, status
+                FROM inventory.inbound_eta_revision er
+                WHERE er.shipment_id = s.shipment_id
+                  AND er.revision_kind = 'PLANNING' AND er.available_at <= :cutoff
+                ORDER BY er.available_at DESC, er.effective_at DESC, er.is_initial ASC, er.revision_id DESC
+                LIMIT 1
+            ) r ON true
+            WHERE s.world_version = :wv AND s.scenario_id = :sc
+              AND s.sku = :sku
+              AND s.origin_location_id = :src AND s.destination_location_id = :dst
+              AND s.available_at <= :cutoff
+              AND r.status NOT IN ('CANCELLED', 'RECEIVED')
+            ORDER BY r.expected_arrival ASC, s.shipment_id
+            LIMIT 1
+        """), {
+            "wv": world_version, "sc": scenario_id, "sku": sku,
+            "src": src_id, "dst": dst, "cutoff": business_cutoff(origin_date),
+        }).mappings().first()
+
+        eta_date: date | None = None
+        eta_source = "MISSING_ETA"
+        shipment_id_str: str | None = None
+        revision_id_str: str | None = None
+        if ship is not None and ship["expected_arrival"] is not None:
+            eta_date = ship["expected_arrival"].astimezone(UTC).date()
+            shipment_id_str = str(ship["shipment_id"])
+            revision_id_str = str(ship["revision_id"])
+            tracked_eta_revisions[shipment_id_str] = revision_id_str
+            arrives_in_time = eta_date <= demand_deadline
+            eta_source = "INBOUND_ETA_REVISION"
+        elif lane["lead_time_days"] is not None:
+            eta_date = origin_date + timedelta(days=int(lane["lead_time_days"]))
+            arrives_in_time = eta_date <= demand_deadline
+            eta_source = "TRANSFER_LANE_LEAD_TIME"
+        else:
+            arrives_in_time = False
+            issues.append(f"MISSING_TRANSFER_ETA:{src_id}->{dst}")
+
+        # Line-level cost attribution (never substitute 0.00 when missing!)
+        line_cost_lo: Decimal | None = None
+        line_cost_hi: Decimal | None = None
+        imp = r["impact"]
+        if isinstance(imp, str):
+            imp = json.loads(imp)
+        if isinstance(imp, dict):
+            if imp.get("estimated_transfer_cost_low") is not None:
+                line_cost_lo = Decimal(str(imp["estimated_transfer_cost_low"]))
+            if imp.get("estimated_transfer_cost_high") is not None:
+                line_cost_hi = Decimal(str(imp["estimated_transfer_cost_high"]))
+        if (line_cost_lo is None or line_cost_hi is None) and lane["unit_transfer_cost"] is not None:
+            uc = Decimal(str(lane["unit_transfer_cost"]))
+            line_cost_lo = (uc * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            line_cost_hi = (uc * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+        if line_cost_lo is None or line_cost_hi is None:
+            all_costs_known = False
+        else:
+            total_cost_lo += line_cost_lo
+            total_cost_hi += line_cost_hi
+
+        donor_avail_remaining[src_id] -= qty
+        lane_used_qty[lane_id_str] = already_on_lane + qty
+        validated_lines.append((src_id, dst, qty, arrives_in_time))
+        transfer_evidence.append({
+            "kind": "VALIDATED_TRANSFER_LINE",
+            "recommendation_id": rec_id_str,
+            "plan_run_id": str(plan_run_id),
+            "lane_id": str(lane["lane_id"]),
+            "case_pack_units": case_pack,
+            "max_capacity_units": max_cap,
+            "lead_time_days": int(lane["lead_time_days"]) if lane["lead_time_days"] is not None else None,
+            "unit_transfer_cost": str(lane["unit_transfer_cost"]) if lane["unit_transfer_cost"] is not None else None,
+            "source": src_id,
+            "destination": dst,
+            "qty": qty,
+            "eta_date": eta_date.isoformat() if eta_date is not None else None,
+            "demand_deadline": demand_deadline.isoformat(),
+            "eta_source": eta_source,
+            "arrives_in_time": arrives_in_time,
+            "shipment_id": shipment_id_str,
+            "eta_revision_id": revision_id_str,
+            "cost_low": str(line_cost_lo) if line_cost_lo is not None else None,
+            "cost_high": str(line_cost_hi) if line_cost_hi is not None else None,
+        })
+
+    if not validated_lines:
+        return resolved_inv_id, 0, None, None, None, transfer_evidence, tracked_eta_revisions, donor_stock_map
+
+    total_qty = sum(q for _, _, q, _ in validated_lines)
+    return (
+        resolved_inv_id,
+        total_qty,
+        total_cost_lo if all_costs_known else None,
+        total_cost_hi if all_costs_known else None,
+        validated_lines,
+        transfer_evidence,
+        tracked_eta_revisions,
+        donor_stock_map,
+    )
 
 
 def load_commercial_evidence(
@@ -47,9 +385,13 @@ def load_commercial_evidence(
     location_scope: str = "NATIONAL",
     competitive_ref_id: UUID | None = None,
     inventory_ref_id: UUID | None = None,
+    commodity_ref_id: UUID | None = None,
+    demand_deadline: date | None = None,
 ) -> CommercialEvidence:
     """Load scoped commercial decision evidence from PostgreSQL."""
     missing: list[str] = []
+    issues: list[str] = []
+    deadline = demand_deadline or (origin_date + timedelta(days=7))
 
     prod = conn.execute(text("""
         SELECT sku, category, cost, is_kvi
@@ -63,7 +405,7 @@ def load_commercial_evidence(
             current_price=None, match_price=None, unit_cost=None,
             hold_demand=None, match_demand=None, available_inventory=None,
             transfer_qty=0, transfer_cost_low=None, transfer_cost_high=None,
-            competitive_ref_id=None, inventory_ref_id=None,
+            competitive_ref_id=None, inventory_ref_id=None, demand_deadline=deadline,
             missing_reasons=(f"MISSING_PRODUCT:{sku}:{world_version}",),
         )
 
@@ -79,137 +421,294 @@ def load_commercial_evidence(
     if current_price is None:
         missing.append(f"MISSING_OUR_PRICE:{sku}")
 
-    # Strictly scoped competitive recommendation lookup
+    # Strictly scoped competitive recommendation lookup (NO raw competitor fallback)
     comp_row = None
     if competitive_ref_id is not None:
         comp_row = conn.execute(text("""
-            SELECT id, proposal, scope, as_of_date, data_snapshot_id
+            SELECT id, agent, action_type, status, proposal, scope, as_of_date, expires_at, data_snapshot_id
             FROM recs.recommendation
-            WHERE id = :cid AND scope->>'sku' = :sku
-        """), {"cid": competitive_ref_id, "sku": sku}).mappings().first()
+            WHERE id = :cid
+        """), {"cid": competitive_ref_id}).mappings().first()
+        if comp_row is None:
+            missing.append(f"COMPETITIVE_REF_NOT_FOUND:{competitive_ref_id}")
+        else:
+            sc = comp_row["scope"]
+            if isinstance(sc, str):
+                sc = json.loads(sc)
+            sc_sku = sc.get("sku") if isinstance(sc, dict) else None
+            snap_id = str(comp_row["data_snapshot_id"])
+            snap_world = snap_id.split("@", 1)[0]
+            if comp_row["agent"] != "competitive":
+                missing.append(f"COMPETITIVE_REF_WRONG_AGENT:{comp_row['agent']}")
+                comp_row = None
+            elif sc_sku != sku:
+                missing.append(f"COMPETITIVE_REF_SKU_MISMATCH:{sc_sku}!={sku}")
+                comp_row = None
+            elif snap_world != world_version:
+                missing.append(f"COMPETITIVE_REF_WORLD_MISMATCH:{snap_world}!={world_version}")
+                comp_row = None
+            elif comp_row["as_of_date"] > origin_date:
+                missing.append(f"COMPETITIVE_REF_FUTURE_DATE:{comp_row['as_of_date']}>{origin_date}")
+                comp_row = None
+            elif comp_row["expires_at"] is not None and comp_row["expires_at"] <= business_cutoff(origin_date):
+                missing.append(f"COMPETITIVE_REF_EXPIRED:{competitive_ref_id}")
+                comp_row = None
+            elif comp_row["status"] not in ("PENDING", "APPROVED"):
+                missing.append(f"COMPETITIVE_REF_INELIGIBLE_STATUS:{comp_row['status']}")
+                comp_row = None
     else:
         comp_row = conn.execute(text("""
-            SELECT id, proposal, scope, as_of_date, data_snapshot_id
+            SELECT id, agent, action_type, status, proposal, scope, as_of_date, expires_at, data_snapshot_id
             FROM recs.recommendation
             WHERE agent = 'competitive'
               AND scope->>'sku' = :sku
-              AND data_snapshot_id = :wv
+              AND split_part(data_snapshot_id, '@', 1) = :wv
               AND as_of_date <= :od
+              AND status IN ('PENDING', 'APPROVED')
+              AND (expires_at IS NULL OR expires_at > :cutoff)
             ORDER BY as_of_date DESC, created_at DESC, id
             LIMIT 1
-        """), {"sku": sku, "wv": world_version, "od": origin_date}).mappings().first()
+        """), {"sku": sku, "wv": world_version, "od": origin_date,
+              "cutoff": business_cutoff(origin_date)}).mappings().first()
 
     match_price: Decimal | None = None
     resolved_comp_id: UUID | None = None
     if comp_row is not None:
         resolved_comp_id = UUID(str(comp_row["id"]))
+        act = str(comp_row["action_type"])
         prop = comp_row["proposal"]
         if isinstance(prop, str):
             prop = json.loads(prop)
-        if isinstance(prop, dict):
+        rec_option = str(prop.get("recommended_option", "")).upper() if isinstance(prop, dict) else ""
+        if act == "HOLD" or rec_option == "HOLD":
+            match_price = current_price
+        elif isinstance(prop, dict):
             np = prop.get("new_price") or prop.get("proposed_price")
             if np is not None:
                 match_price = Decimal(str(np))
-
-    if match_price is None:
-        # Fallback to latest scoped competitor price observation
-        cp_val = conn.execute(text("""
-            SELECT price FROM facts.competitor_price
-            WHERE sku = :sku AND world_version = :wv AND price_date <= :od
-            ORDER BY price_date DESC, price ASC LIMIT 1
-        """), {"sku": sku, "wv": world_version, "od": origin_date}).scalar()
-        if cp_val is not None:
-            match_price = Decimal(str(cp_val))
+            else:
+                missing.append(f"COMPETITIVE_REF_MISSING_PROPOSED_PRICE:{resolved_comp_id}")
         else:
-            missing.append(f"MISSING_COMPETITOR_PRICE:{sku}")
+            missing.append(f"COMPETITIVE_REF_INVALID_PROPOSAL:{resolved_comp_id}")
+    elif competitive_ref_id is None:
+        missing.append(f"MISSING_VALIDATED_COMPETITIVE_REC:{sku}:{world_version}")
 
-    # Strictly scoped inventory recommendation lookup
-    inv_row = None
-    if inventory_ref_id is not None:
-        inv_row = conn.execute(text("""
-            SELECT recommendation_id, proposed_qty, impact, destination_location_id
-            FROM inventory.recommendation
-            WHERE recommendation_id = :iid AND sku = :sku
-              AND world_version = :wv AND scenario_id = :sc
-        """), {"iid": inventory_ref_id, "sku": sku, "wv": world_version, "sc": scenario_id}).mappings().first()
-    else:
-        loc_filter = ""
-        params = {"sku": sku, "wv": world_version, "sc": scenario_id, "od": origin_date}
-        if location_scope != "NATIONAL":
-            loc_filter = "AND destination_location_id = :loc"
-            params["loc"] = location_scope
-        inv_row = conn.execute(text(f"""
-            SELECT recommendation_id, proposed_qty, impact, destination_location_id
-            FROM inventory.recommendation
-            WHERE sku = :sku AND world_version = :wv AND scenario_id = :sc
-              AND origin_date <= :od {loc_filter}
-            ORDER BY origin_date DESC, created_at DESC, recommendation_id
-            LIMIT 1
-        """), params).mappings().first()
+    # Validated transfer plan lines (NO quantity-only fallback, NO stock_feasible-as-ETA!)
+    (
+        resolved_inv_id,
+        transfer_qty,
+        transfer_cost_low,
+        transfer_cost_high,
+        transfer_lines,
+        transfer_evidence,
+        tracked_eta_revisions,
+        donor_stock_map,
+    ) = _resolve_transfer_plan_evidence(
+        conn,
+        sku=sku,
+        world_version=world_version,
+        scenario_id=scenario_id,
+        origin_date=origin_date,
+        location_scope=location_scope,
+        demand_deadline=deadline,
+        inventory_ref_id=inventory_ref_id,
+        missing=missing,
+        issues=issues,
+    )
 
-    resolved_inv_id: UUID | None = None
-    transfer_qty = 0
-    transfer_cost_low: Decimal | None = None
-    transfer_cost_high: Decimal | None = None
-    if inv_row is not None:
-        resolved_inv_id = UUID(str(inv_row["recommendation_id"]))
-        transfer_qty = int(inv_row["proposed_qty"])
-        imp = inv_row["impact"]
-        if isinstance(imp, str):
-            imp = json.loads(imp)
-        if isinstance(imp, dict):
-            lo = imp.get("estimated_transfer_cost_low")
-            hi = imp.get("estimated_transfer_cost_high")
-            if lo is not None:
-                transfer_cost_low = Decimal(str(lo))
-            if hi is not None:
-                transfer_cost_high = Decimal(str(hi))
-
-    # Scoped stock snapshot (national sum vs specific store)
+    # Exclude this plan only for donors whose lines are actually being evaluated.
+    # Other approvals consume capacity, including at ordinary retail stores.
+    plan_by_source = {
+        t["source"]: UUID(t["plan_run_id"])
+        for t in transfer_evidence if t["kind"] == "VALIDATED_TRANSFER_LINE"
+    }
+    location_stock: dict[str, int] = {}
     if location_scope == "NATIONAL":
-        avail_val = conn.execute(text("""
-            WITH latest AS (
-                SELECT DISTINCT ON (store_id) store_id, on_hand
-                FROM facts.stock_snapshot
-                WHERE sku = :sku AND world_version = :wv AND snapshot_date <= :od
-                ORDER BY store_id, snapshot_date DESC
+        store_ids = [
+            str(r[0])
+            for r in conn.execute(text("""
+                SELECT store_id FROM core.store WHERE world_version = :wv ORDER BY store_id
+            """), {"wv": world_version}).all()
+        ]
+        if not store_ids:
+            store_ids = [
+                str(r[0])
+                for r in conn.execute(text("""
+                    SELECT DISTINCT store_id FROM facts.stock_snapshot
+                    WHERE sku = :sku AND world_version = :wv AND snapshot_date <= :od
+                    ORDER BY store_id
+                """), {"sku": sku, "wv": world_version, "od": origin_date}).all()
+            ]
+        for sid in store_ids:
+            phys, resv, comm_out, _src_lbl = _resolve_location_stock_and_holds(
+                conn, sku=sku, location_id=sid,
+                world_version=world_version, scenario_id=scenario_id, origin_date=origin_date,
+                exclude_plan_run_id=plan_by_source.get(sid),
             )
-            SELECT COALESCE(SUM(on_hand), 0)::int FROM latest
-        """), {"sku": sku, "wv": world_version, "od": origin_date}).scalar()
-        available_inventory = int(avail_val) if avail_val is not None else None
+            if phys is not None:
+                location_stock[sid] = max(0, phys - resv - comm_out)
+            else:
+                missing.append(f"MISSING_INVENTORY_STORE:{sid}")
+                issues.append(f"MISSING_INVENTORY_STORE:{sid}")
+        available_inventory = sum(location_stock.values()) if location_stock else None
     else:
-        avail_val = conn.execute(text("""
-            SELECT on_hand FROM facts.stock_snapshot
-            WHERE sku = :sku AND store_id = :loc
-              AND world_version = :wv AND snapshot_date <= :od
-            ORDER BY snapshot_date DESC LIMIT 1
-        """), {"sku": sku, "loc": location_scope, "wv": world_version, "od": origin_date}).scalar()
-        available_inventory = int(avail_val) if avail_val is not None else None
+        phys, resv, comm_out, _src_lbl = _resolve_location_stock_and_holds(
+            conn, sku=sku, location_id=location_scope,
+            world_version=world_version, scenario_id=scenario_id, origin_date=origin_date,
+            exclude_plan_run_id=plan_by_source.get(location_scope),
+        )
+        if phys is not None:
+            usable = max(0, phys - resv - comm_out)
+            location_stock[location_scope] = usable
+            available_inventory = usable
+        else:
+            available_inventory = None
 
     if available_inventory is None:
         missing.append(f"MISSING_INVENTORY:{sku}:{location_scope}")
 
-    # Trailing 7-day demand evidence for hold_demand
-    if location_scope == "NATIONAL":
-        dem_val = conn.execute(text("""
-            SELECT COALESCE(SUM(units), 0)::int
-            FROM facts.sales_daily
-            WHERE sku = :sku AND world_version = :wv
-              AND sales_date BETWEEN :od - INTERVAL '6 days' AND :od
-        """), {"sku": sku, "wv": world_version, "od": origin_date}).scalar()
+    # Merge validated donor stock entries so network conservation sees warehouses lacking store snapshots
+    for donor_id, donor_usable in donor_stock_map.items():
+        location_stock.setdefault(donor_id, donor_usable)
+
+    # Strictly scoped commodity cost estimate integration
+    comm_row = None
+    if commodity_ref_id is not None:
+        comm_row = conn.execute(text("""
+            SELECT estimate_id, projected_unit_cost, cost_status
+            FROM commodity.cost_estimate
+            WHERE estimate_id = :eid AND sku = :sku
+              AND world_version = :wv AND scenario_id = :sc
+              AND as_of_date <= :od AND earliest_applicable_date <= :od AND cost_status = 'ESTIMATE'
+        """), {
+            "eid": commodity_ref_id, "sku": sku, "wv": world_version,
+            "sc": scenario_id, "od": origin_date,
+        }).mappings().first()
     else:
-        dem_val = conn.execute(text("""
-            SELECT COALESCE(SUM(units), 0)::int
+        comm_row = conn.execute(text("""
+            SELECT estimate_id, projected_unit_cost, cost_status
+            FROM commodity.cost_estimate
+            WHERE sku = :sku AND world_version = :wv AND scenario_id = :sc
+              AND as_of_date <= :od AND earliest_applicable_date <= :od AND cost_status = 'ESTIMATE'
+            ORDER BY as_of_date DESC, created_at DESC, estimate_id
+            LIMIT 1
+        """), {"sku": sku, "wv": world_version, "sc": scenario_id, "od": origin_date}).mappings().first()
+
+    if commodity_ref_id is not None and comm_row is None:
+        missing.append(f"INVALID_COMMODITY_REF:{commodity_ref_id}")
+    resolved_comm_id: UUID | None = UUID(str(comm_row["estimate_id"])) if comm_row is not None else None
+    projected_unit_cost: Decimal | None = Decimal(str(comm_row["projected_unit_cost"])) if comm_row is not None else None
+
+    # Per-store daily forecast resolution BEFORE summing (never mix historical store map with forecast total!)
+    demand_store_ids = (
+        sorted(
+            str(r[0])
+            for r in conn.execute(text("""
+                SELECT store_id FROM core.store WHERE world_version = :wv ORDER BY store_id
+            """), {"wv": world_version}).all()
+        )
+        if location_scope == "NATIONAL"
+        else [location_scope]
+    )
+
+    fc_run_id, fc_by_store, fc_dates_by_store, dup_stores = resolve_eligible_forecast_window(
+        conn,
+        world_version=world_version,
+        scenario_id=scenario_id,
+        sku=sku,
+        origin_date=origin_date,
+        location_scope=location_scope,
+    )
+    if location_scope == "NATIONAL":
+        demand_store_ids = sorted(set(demand_store_ids) | set(fc_dates_by_store.keys()))
+
+    # Build the single authoritative per-store demand map (NO mixing forecast total with historical map!)
+    location_demand: dict[str, int] = {}
+    fallback_stores: list[str] = []
+    missing_periods: dict[str, int] = {}
+    coverage_by_store: dict[str, dict[str, object]] = {}
+    used_forecast_any = False
+    for sid in demand_store_ids:
+        if sid in dup_stores:
+            issues.append(f"DUPLICATE_FORECAST_TARGET_DATE:{sid}")
+            missing_periods[sid] = 7
+            coverage_by_store[sid] = {
+                "source": "DUPLICATE_TARGET_DATE", "covered_days": fc_dates_by_store.get(sid, 0),
+                "missing_days": 7, "duplicate_target_dates": True,
+            }
+            continue
+        date_cnt = fc_dates_by_store.get(sid, 0)
+        if sid in fc_by_store and date_cnt == 7:
+            location_demand[sid] = _round_units(fc_by_store[sid])
+            used_forecast_any = True
+            coverage_by_store[sid] = {
+                "source": "PERSISTED_FORECAST", "covered_days": 7,
+                "missing_days": 0, "duplicate_target_dates": False,
+            }
+            continue
+        if 0 < date_cnt < 7:
+            missing_periods[sid] = 7 - date_cnt
+        dem_row = conn.execute(text("""
+            SELECT COUNT(*)::int AS days_cnt, SUM(units)::numeric AS tot_units
             FROM facts.sales_daily
             WHERE sku = :sku AND store_id = :loc AND world_version = :wv
               AND sales_date BETWEEN :od - INTERVAL '6 days' AND :od
-        """), {"sku": sku, "loc": location_scope, "wv": world_version, "od": origin_date}).scalar()
+        """), {"sku": sku, "loc": sid, "wv": world_version, "od": origin_date}).mappings().one()
+        days_cnt = int(dem_row["days_cnt"])
+        if days_cnt == 7 and dem_row["tot_units"] is not None:
+            location_demand[sid] = _round_units(Decimal(str(dem_row["tot_units"])))
+            fallback_stores.append(sid)
+            coverage_by_store[sid] = {
+                "source": "TRAILING_7D_FALLBACK", "covered_days": 7,
+                "missing_days": 0, "duplicate_target_dates": False,
+            }
+        elif 0 < days_cnt < 7 and dem_row["tot_units"] is not None:
+            # Partial history MUST NOT silently become a full-week total!
+            fallback_stores.append(sid)
+            missing_periods[sid] = max(missing_periods.get(sid, 0), 7 - days_cnt)
+            issues.append(f"PARTIAL_TRAILING_HISTORY:{sid}:days={days_cnt}")
+            location_demand[sid] = _round_units(Decimal(str(dem_row["tot_units"])))
+            coverage_by_store[sid] = {
+                "source": "PARTIAL_TRAILING_7D_FALLBACK", "covered_days": days_cnt,
+                "missing_days": 7 - days_cnt, "duplicate_target_dates": False,
+            }
+        else:
+            # NEVER treat missing rows as observed zero!
+            missing_periods[sid] = 7
+            issues.append(f"MISSING_DEMAND_STORE:{sid}")
+            coverage_by_store[sid] = {
+                "source": "MISSING", "covered_days": date_cnt,
+                "missing_days": 7, "duplicate_target_dates": False,
+            }
 
-    hold_demand = int(dem_val) if dem_val is not None else 0
-    # Match demand conservatively estimated using same demand when no elasticity evidence exists
+    if used_forecast_any and not fallback_stores and not missing_periods:
+        fc_source = "PERSISTED_FORECAST"
+        demand_basis = "PERSISTED_FORECAST_BY_STORE"
+    elif used_forecast_any:
+        fc_source = "PERSISTED_FORECAST"
+        demand_basis = "MIXED_FORECAST_AND_TRAILING_FALLBACK"
+    elif location_demand:
+        fc_source = "TRAILING_7D_FALLBACK"
+        demand_basis = "TRAILING_7D_FALLBACK"
+    else:
+        fc_source = "MISSING_DEMAND_EVIDENCE"
+        demand_basis = "MISSING_DEMAND_EVIDENCE"
+        missing.append(f"MISSING_DEMAND:{sku}:{location_scope}")
+
+    # Every aggregate is derived strictly from the same scoped map
+    hold_demand = sum(location_demand.values()) if location_demand else None
+    # Constant-demand diagnostic when no validated price-response elasticity evidence exists
+    match_location_demand = dict(location_demand) if location_demand else None
     match_demand = hold_demand
 
-    found = (current_price is not None and match_price is not None and available_inventory is not None)
+    found = (
+        not any(reason.startswith(("MISSING_INVENTORY_STORE:", "INVALID_COMMODITY_REF:")) for reason in missing)
+        and (inventory_ref_id is None or resolved_inv_id is not None)
+        and current_price is not None
+        and match_price is not None
+        and available_inventory is not None
+        and hold_demand is not None
+    )
     return CommercialEvidence(
         found=found,
         sku=sku,
@@ -229,5 +728,23 @@ def load_commercial_evidence(
         transfer_cost_high=transfer_cost_high,
         competitive_ref_id=resolved_comp_id,
         inventory_ref_id=resolved_inv_id,
+        commodity_ref_id=resolved_comm_id,
+        projected_unit_cost=projected_unit_cost,
+        forecast_source=fc_source,
+        forecast_run_id=fc_run_id,
+        location_stock=location_stock or None,
+        location_demand=location_demand or None,
+        match_location_demand=match_location_demand,
+        demand_basis=demand_basis,
+        forecast_fallback_stores=tuple(sorted(fallback_stores)),
+        forecast_missing_periods=missing_periods or None,
+        forecast_coverage_by_store=coverage_by_store or None,
+        price_response_basis="CONSTANT_DEMAND_NO_ELASTICITY_DIAGNOSTIC",
+        demand_deadline=deadline,
+        transfer_lines=transfer_lines,
+        transfer_evidence=transfer_evidence or None,
+        tracked_eta_revisions=tracked_eta_revisions or None,
+        evidence_issues=tuple(issues),
+        evidence_origin="POSTGRESQL",
         missing_reasons=tuple(missing),
     )

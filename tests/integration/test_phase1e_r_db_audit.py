@@ -32,7 +32,7 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
 
     # B) Build v1 state (001 + 002 only) with approved, pending, and expired rows
     with eng.begin() as conn:
-        for schema in ("commercial", "forecasting", "events", "inventory", "llm", "audit", "decisions", "recs", "facts", "core"):
+        for schema in ("commodity", "commercial", "forecasting", "events", "inventory", "llm", "audit", "decisions", "recs", "facts", "core"):
             conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
         conn.execute(text("DROP TABLE IF EXISTS public.schema_migrations"))
         conn.execute(text(
@@ -96,6 +96,8 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         "014_inventory_allocation_agent.sql",
         "015_inventory_planning_commitments.sql",
         "016_commercial_decision_agent.sql",
+        "017_commodity_intelligence.sql",
+        "018_commercial_evidence_snapshot.sql",
     ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []

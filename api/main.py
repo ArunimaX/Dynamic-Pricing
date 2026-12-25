@@ -11,9 +11,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from api import repo
 from contracts import DecisionRequest
 from contracts.commercial_decisions import CommercialDecisionRequest
+from contracts.commodity_recommendations import CommodityDecisionRequest
 from contracts.inventory_recommendations import InventoryDecisionRequest
 from contracts.models import ApiErrorDetail
-from infra import commercial_decision_store, forecast_store, inventory_recommendation_store
+from infra import (
+    commercial_decision_store,
+    commodity_recommendation_store,
+    commodity_store,
+    forecast_store,
+    inventory_recommendation_store,
+)
 from infra.auth import DEMO_HEADER, Principal, authorize_decision, resolve_principal
 from infra.db import get_engine
 from infra.settings import get_settings
@@ -322,6 +329,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
                 outcome=outcome,
                 actor_id=principal.actor_id,
                 actor_role=principal.role,
+                authorize_category=lambda category: authorize_decision(principal, category),
                 reason=body.reason,
                 shown_checksum=body.shown_checksum,
                 acknowledge_unvalidated_assumptions=body.acknowledge_unvalidated_assumptions,
@@ -422,11 +430,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "origin_date": str(row["origin_date"]),
             "competitive_ref_id": str(row["competitive_ref_id"]) if row["competitive_ref_id"] else None,
             "inventory_ref_id": str(row["inventory_ref_id"]) if row["inventory_ref_id"] else None,
+            "commodity_ref_id": str(row["commodity_ref_id"]) if row.get("commodity_ref_id") else None,
             "policy_version": row["policy_version"],
             "calculation_version": row["calculation_version"],
             "evidence_fingerprint": row["evidence_fingerprint"],
             "content_checksum": row["content_checksum"],
             "assumptions": row["assumptions"],
+            "evidence_snapshot": row.get("evidence_snapshot") or {},
             "data_classification": "ESTIMATE",
         }
 
@@ -467,6 +477,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
                 outcome=outcome,
                 actor_id=principal.actor_id,
                 actor_role=principal.role,
+                authorize_category=lambda category: authorize_decision(principal, category),
                 reason=body.reason,
                 shown_checksum=body.shown_checksum,
                 acknowledge_unvalidated_assumptions=body.acknowledge_unvalidated_assumptions,
@@ -478,7 +489,14 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         except commercial_decision_store.CommercialRiskAckRequired as exc:
             raise HTTPException(422, str(exc)) from exc
         except commercial_decision_store.CommercialRecConflict as exc:
-            raise HTTPException(409, str(exc)) from exc
+            raise HTTPException(
+                409,
+                ApiErrorDetail(
+                    message=str(exc),
+                    reason_codes=exc.reason_codes or ["CONFLICT"],
+                    requires_regeneration=exc.requires_regeneration,
+                ).model_dump(),
+            ) from exc
 
     @app.post("/api/commercial/recommendations/{rec_id}/approve")
     def commercial_approve(
@@ -495,6 +513,222 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         return _comm_decide(rec_id, body, "REJECTED", principal)
+
+    # -----------------------------------------------------------------------
+    # Phase 3 Commodity Intelligence Agent APIs (TCS FR-4.01; no execution!)
+    # -----------------------------------------------------------------------
+    @app.get("/api/commodity/summary")
+    def commodity_summary(
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return commodity_recommendation_store.summary(engine())
+
+    @app.get("/api/commodity/instruments")
+    def commodity_instruments(
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_store.list_instruments(engine(), limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "SYNTHETIC_MASTER",
+        }
+
+    @app.get("/api/commodity/quotes")
+    def commodity_quotes(
+        commodity_id: str | None = None,
+        status: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_store.list_quotes(engine(), commodity_id=commodity_id, status=status, limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "SYNTHETIC_FEED",
+        }
+
+    @app.get("/api/commodity/exposures")
+    def commodity_exposures(
+        sku: str | None = None,
+        commodity_id: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_store.list_exposures(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "ASSUMPTION",
+        }
+
+    @app.get("/api/commodity/forecasts")
+    def commodity_forecasts(
+        commodity_id: str | None = None,
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_store.list_forecasts(engine(), commodity_id=commodity_id, limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/cost-estimates")
+    def commodity_cost_estimates(
+        sku: str | None = None,
+        commodity_id: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_store.list_cost_estimates(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/agent-runs")
+    def commodity_agent_runs(
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_recommendation_store.list_agent_runs(engine(), limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/recommendations")
+    def commodity_recommendations(
+        status: str | None = None,
+        sku: str | None = None,
+        commodity_id: str | None = None,
+        evidence_quality: str | None = None,
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_recommendation_store.list_recommendations(
+                engine(), status=status, sku=sku, commodity_id=commodity_id,
+                evidence_quality=evidence_quality, limit=limit, offset=offset,
+            ),
+            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/recommendations/{rec_id}")
+    def commodity_recommendation_detail(
+        rec_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
+        if row is None:
+            raise HTTPException(404, "commodity recommendation not found")
+        return {**row, "data_classification": "ESTIMATE"}
+
+    @app.get("/api/commodity/recommendations/{rec_id}/evidence")
+    def commodity_recommendation_evidence(
+        rec_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
+        if row is None:
+            raise HTTPException(404, "commodity recommendation not found")
+        return {
+            "recommendation_id": str(rec_id),
+            "commodity_id": row["commodity_id"],
+            "sku": row["sku"],
+            "source_quote_ids": [str(x) for x in (row["source_quote_ids"] or [])],
+            "fx_quote_id": str(row["fx_quote_id"]) if row["fx_quote_id"] else None,
+            "exposure_version": row["exposure_version"],
+            "contract_version": row["contract_version"],
+            "policy_version": row["policy_version"],
+            "forecast_reference": row["forecast_reference"],
+            "evidence_fingerprint": row["evidence_fingerprint"],
+            "content_checksum": row["content_checksum"],
+            "assumptions": row["assumptions"],
+            "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/recommendations/{rec_id}/sensitivity")
+    def commodity_recommendation_sensitivity(
+        rec_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
+        if row is None:
+            raise HTTPException(404, "commodity recommendation not found")
+        return {
+            "recommendation_id": str(rec_id),
+            "assumption_sensitive": row["assumption_sensitive"],
+            "escalation_required": row["escalation_required"],
+            "reason_codes": row["reason_codes"],
+            "assumptions": row["assumptions"],
+            "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/recommendations/{rec_id}/alternatives")
+    def commodity_recommendation_alternatives(
+        rec_id: UUID,
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
+        if row is None:
+            raise HTTPException(404, "commodity recommendation not found")
+        return {
+            "recommendation_id": str(rec_id),
+            "alternative_actions": row["alternative_actions"],
+            "data_classification": "ESTIMATE",
+        }
+
+    @app.get("/api/commodity/escalations")
+    def commodity_escalations(
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        _principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return {
+            "items": commodity_recommendation_store.list_escalations(engine(), limit=limit, offset=offset),
+            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
+        }
+
+    def _commodity_decide(rec_id: UUID, body: CommodityDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
+        if principal.role not in {"pricing_manager", "category_director"}:
+            raise HTTPException(403, f"role {principal.role!r} is not permitted to decide commodity recommendations")
+        try:
+            return commodity_recommendation_store.decide_recommendation(
+                engine(),
+                recommendation_id=rec_id,
+                outcome=outcome,
+                actor_id=principal.actor_id,
+                actor_role=principal.role,
+                authorize_category=lambda category: authorize_decision(principal, category),
+                reason=body.reason,
+                shown_checksum=body.shown_checksum,
+                acknowledge_unvalidated_assumptions=body.acknowledge_unvalidated_assumptions,
+            )
+        except commodity_recommendation_store.CommodityRecNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except commodity_recommendation_store.CommodityAuthorityError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except commodity_recommendation_store.CommodityRiskAckRequired as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except commodity_recommendation_store.CommodityRecConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/commodity/recommendations/{rec_id}/approve")
+    def commodity_approve(
+        rec_id: UUID,
+        body: CommodityDecisionRequest,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return _commodity_decide(rec_id, body, "APPROVED", principal)
+
+    @app.post("/api/commodity/recommendations/{rec_id}/reject")
+    def commodity_reject(
+        rec_id: UUID,
+        body: CommodityDecisionRequest,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        return _commodity_decide(rec_id, body, "REJECTED", principal)
 
     return app
 

@@ -60,6 +60,7 @@ def main() -> None:
         donors=ev.donors,
         recipients=ev.recipients,
         case_pack_qty=ev.case_pack_qty,
+        allowed_edges=ev.allowed_edges,
     )
     persisted: list[dict[str, str]] = []
     if args.persist and not args.dry_run:

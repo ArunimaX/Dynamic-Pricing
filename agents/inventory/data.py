@@ -8,7 +8,9 @@ Rules:
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
-import math
+from infra.planning_evidence import (
+    _round_units, _resolve_location_stock_and_holds, resolve_eligible_forecast_window,
+)
 
 from sqlalchemy import Connection, text
 
@@ -29,6 +31,7 @@ class AllocationEvidence:
     donors: list[DonorLocationState]
     recipients: list[RecipientDemandState]
     missing_reasons: tuple[str, ...]
+    allowed_edges: set[tuple[str, str]] | None = None
 
 
 def _resolve_location_stock(
@@ -41,54 +44,11 @@ def _resolve_location_stock(
     origin_date: date,
 ) -> tuple[int | None, int]:
     """Return (physical_stock_or_none, reserved_plus_committed_qty)."""
-    mv_row = conn.execute(text("""
-        SELECT COUNT(*)::int AS cnt, COALESCE(SUM(quantity), 0)::int AS bal
-        FROM inventory.stock_movement
-        WHERE world_version = :wv AND scenario_id = :sc
-          AND sku = :sku AND location_id = :loc
-          AND business_date <= :od
-    """), {
-        "wv": world_version, "sc": scenario_id,
-        "sku": sku, "loc": location_id, "od": origin_date,
-    }).mappings().one()
-
-    if int(mv_row["cnt"]) > 0:
-        physical: int | None = int(mv_row["bal"])
-    else:
-        snap = conn.execute(text("""
-            SELECT on_hand FROM facts.stock_snapshot
-            WHERE sku = :sku AND store_id = :loc
-              AND world_version = :wv AND snapshot_date <= :od
-            ORDER BY snapshot_date DESC LIMIT 1
-        """), {
-            "sku": sku, "loc": location_id,
-            "wv": world_version, "od": origin_date,
-        }).scalar()
-        physical = int(snap) if snap is not None else None
-
-    reserved = int(conn.execute(text("""
-        SELECT COALESCE(SUM(quantity), 0)
-        FROM inventory.reservation
-        WHERE world_version = :wv AND scenario_id = :sc
-          AND sku = :sku AND location_id = :loc
-          AND status = 'ACTIVE'
-    """), {
-        "wv": world_version, "sc": scenario_id,
-        "sku": sku, "loc": location_id,
-    }).scalar_one())
-
-    committed_out = int(conn.execute(text("""
-        SELECT COALESCE(SUM(committed_qty), 0)
-        FROM inventory.planning_commitment
-        WHERE world_version = :wv AND scenario_id = :sc
-          AND sku = :sku AND source_location_id = :loc
-          AND status = 'ACTIVE'
-    """), {
-        "wv": world_version, "sc": scenario_id,
-        "sku": sku, "loc": location_id,
-    }).scalar_one())
-
-    return physical, reserved + committed_out
+    physical, reserved, committed, _ = _resolve_location_stock_and_holds(
+        conn, sku=sku, location_id=location_id, world_version=world_version,
+        scenario_id=scenario_id, origin_date=origin_date,
+    )
+    return physical, reserved + committed
 
 
 def _resolve_trailing_demand(
@@ -98,8 +58,25 @@ def _resolve_trailing_demand(
     store_id: str,
     world_version: str,
     origin_date: date,
+    scenario_id: str = "baseline",
     lookback_days: int = 7,
+    forecast_window=None,
 ) -> int | None:
+    """Use seven actual target dates, or a complete historical window."""
+    if lookback_days <= 0:
+        raise ValueError("lookback_days must be positive")
+    if lookback_days == 7:
+        if forecast_window is None:
+            forecast_window = resolve_eligible_forecast_window(
+                conn, world_version=world_version, scenario_id=scenario_id,
+                sku=sku, origin_date=origin_date, location_scope="NATIONAL",
+            )
+        _, totals, counts, duplicates = forecast_window
+        if store_id in duplicates:
+            return None
+        if counts.get(store_id) == 7 and store_id in totals:
+            return _round_units(totals[store_id])
+
     start = origin_date - timedelta(days=lookback_days - 1)
     rows = conn.execute(text("""
         SELECT COALESCE(SUM(units), 0)::int AS tot, COUNT(*)::int AS days
@@ -111,11 +88,9 @@ def _resolve_trailing_demand(
         "sku": sku, "loc": store_id, "wv": world_version,
         "start": start, "od": origin_date,
     }).mappings().one()
-    if int(rows["days"]) == 0:
+    if int(rows["days"]) != lookback_days:
         return None
-    # Deterministic horizon-matching ceil(sum / days * lookback_days)
-    avg = int(rows["tot"]) / int(rows["days"])
-    return max(0, int(math.ceil(avg * lookback_days)))
+    return int(rows["tot"])
 
 
 def load_allocation_evidence(
@@ -173,22 +148,32 @@ def load_allocation_evidence(
     all_loc_ids = [str(r["location_id"]) for r in loc_rows]
     wh_ids = [str(r["location_id"]) for r in loc_rows if r["location_type"] in ("WAREHOUSE", "DISTRIBUTION_CENTRE")]
     store_ids = [str(r["location_id"]) for r in loc_rows if r["location_type"] == "STORE"]
+    if not store_ids:
+        # Scenario-scoped warehouse rows may exist in inventory.location while retail stores
+        # remain registered in core.store (or under an earlier scenario_id).
+        store_ids = [
+            str(r[0])
+            for r in conn.execute(text("""
+                SELECT store_id FROM core.store
+                WHERE world_version = :wv
+                ORDER BY store_id
+            """), {"wv": world_version}).all()
+        ]
 
     target_donors = donor_location_ids if donor_location_ids is not None else (wh_ids or all_loc_ids)
     target_recipients = recipient_location_ids if recipient_location_ids is not None else (store_ids or all_loc_ids)
 
-    # Transfer lane lookup (origin -> destination)
+    # Directed origin-destination transfer lane lookup (Phase 3-0C: no first-lane-by-origin!)
     lane_rows = conn.execute(text("""
         SELECT origin_location_id, destination_location_id, unit_transfer_cost,
-               max_capacity_units, case_pack_units
+               max_capacity_units, case_pack_units, lead_time_days
         FROM inventory.transfer_lane
         WHERE world_version = :wv AND scenario_id = :sc AND is_active = true
     """), {"wv": world_version, "sc": scenario_id}).mappings().all()
-    lane_by_origin: dict[str, dict] = {}
-    for lr in lane_rows:
-        oid = str(lr["origin_location_id"])
-        if oid not in lane_by_origin:
-            lane_by_origin[oid] = dict(lr)
+    lane_by_edge: dict[tuple[str, str], dict] = {
+        (str(lr["origin_location_id"]), str(lr["destination_location_id"])): dict(lr)
+        for lr in lane_rows
+    }
 
     donors: list[DonorLocationState] = []
     for d_id in target_donors:
@@ -199,18 +184,32 @@ def load_allocation_evidence(
         if phys is None:
             missing.append(f"MISSING_DONOR_STOCK:{d_id}")
             continue
-        lane = lane_by_origin.get(d_id)
-        t_cost = Decimal(str(lane["unit_transfer_cost"])) if lane is not None else None
+        # Only assign transfer cost when a directed lane matches an active target recipient;
+        # missing lane MUST stay None (never treated as free 0.00 transfer).
+        matched_costs = [
+            Decimal(str(lane_by_edge[(d_id, r_id)]["unit_transfer_cost"]))
+            for r_id in target_recipients
+            if (d_id, r_id) in lane_by_edge
+        ]
+        t_cost_lo = min(matched_costs) if matched_costs else None
+        t_cost_hi = max(matched_costs) if matched_costs else None
         donors.append(DonorLocationState(
             location_id=d_id,
             physical_stock=phys,
             reserved_stock=res,
             safety_stock=safety_stock,
-            transfer_cost_per_unit_low=t_cost,
-            transfer_cost_per_unit_high=t_cost,
+            transfer_cost_per_unit_low=t_cost_lo,
+            transfer_cost_per_unit_high=t_cost_hi,
         ))
 
     recipients: list[RecipientDemandState] = []
+    # Pin one common forecast run for all recipients of a plan.
+    forecast_window = None
+    if default_scenario_demand is None:
+        forecast_window = resolve_eligible_forecast_window(
+            conn, world_version=world_version, scenario_id=scenario_id,
+            sku=sku, origin_date=origin_date, location_scope="NATIONAL",
+        )
     for r_id in target_recipients:
         phys, res = _resolve_location_stock(
             conn, sku=sku, location_id=r_id,
@@ -222,7 +221,9 @@ def load_allocation_evidence(
         dem = default_scenario_demand
         if dem is None:
             dem = _resolve_trailing_demand(
-                conn, sku=sku, store_id=r_id, world_version=world_version, origin_date=origin_date
+                conn, sku=sku, store_id=r_id, world_version=world_version,
+                origin_date=origin_date, scenario_id=scenario_id,
+                forecast_window=forecast_window,
             )
         if dem is None:
             missing.append(f"MISSING_DEMAND:{r_id}")
@@ -250,4 +251,5 @@ def load_allocation_evidence(
         donors=donors,
         recipients=recipients,
         missing_reasons=tuple(missing),
+        allowed_edges=set(lane_by_edge.keys()) if lane_by_edge else set(),
     )

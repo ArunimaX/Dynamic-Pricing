@@ -44,9 +44,40 @@ def evaluate_commercial_alternative(
     incremental_holding_cost: Decimal = Decimal("0.00"),
     donor_opportunity_cost: Decimal = Decimal("0.00"),
     min_gross_margin_pct: Decimal = Decimal("10.0"),
+    min_incremental_benefit_gbp: Decimal = Decimal("0.00"),
     requires_transfer_cost: bool = False,
 ) -> CommercialAlternative:
     """Evaluate one commercial alternative against the common HOLD baseline."""
+    for name, val in (
+        ("price", price),
+        ("unit_cost", unit_cost),
+        ("incremental_halo_margin", incremental_halo_margin),
+        ("transfer_cost_low", transfer_cost_low),
+        ("transfer_cost_high", transfer_cost_high),
+        ("incremental_handling_cost", incremental_handling_cost),
+        ("incremental_holding_cost", incremental_holding_cost),
+        ("donor_opportunity_cost", donor_opportunity_cost),
+    ):
+        if val is not None and not val.is_finite():
+            raise ValueError(f"NON_FINITE_VALUE: {name}={val!r}")
+    if price <= 0:
+        raise ValueError(f"INVALID_PRICE: price must be > 0, got {price!r}")
+    if unit_cost < 0:
+        raise ValueError(f"INVALID_UNIT_COST: unit_cost must be >= 0, got {unit_cost!r}")
+    if expected_demand_units < 0 or available_inventory_units < 0:
+        raise ValueError("INVALID_UNITS: demand and available inventory must be >= 0")
+    if transfer_cost_low is not None and transfer_cost_low < 0:
+        raise ValueError(f"INVALID_COST_INTERVAL: transfer_cost_low must be >= 0, got {transfer_cost_low!r}")
+    if transfer_cost_high is not None and transfer_cost_high < 0:
+        raise ValueError(f"INVALID_COST_INTERVAL: transfer_cost_high must be >= 0, got {transfer_cost_high!r}")
+    if (
+        transfer_cost_low is not None
+        and transfer_cost_high is not None
+        and transfer_cost_low > transfer_cost_high
+    ):
+        raise ValueError(
+            f"INVALID_COST_INTERVAL: transfer_cost_low ({transfer_cost_low}) > transfer_cost_high ({transfer_cost_high})"
+        )
     fulfilled = min(expected_demand_units, available_inventory_units)
     lost = max(0, expected_demand_units - fulfilled)
     rev = _q2(price * fulfilled)
@@ -89,10 +120,17 @@ def evaluate_commercial_alternative(
     net_low = _q2(delta_c + incremental_halo_margin - c_hi - extra_costs)
     net_high = _q2(delta_c + incremental_halo_margin - c_lo - extra_costs)
 
+    # Phase 3-R3 (R3-01): require STRICTLY positive incremental benefit above materiality floor
+    # for FINANCIALLY_BENEFICIAL. Zero-gain / neutral / no-op interventions never beat HOLD.
     if net_high < Decimal("0"):
         fin_status = FinancialStatus.FINANCIALLY_UNFAVORABLE
         codes.append("NEGATIVE_NET_CONTRIBUTION")
-    elif net_low >= Decimal("0"):
+    elif action_type != CommercialActionType.HOLD_CURRENT_PRICE and net_low == Decimal("0") and net_high == Decimal("0"):
+        fin_status = FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
+        codes.append("NEUTRAL_OR_NOOP_INTERVENTION")
+    elif net_low > min_incremental_benefit_gbp:
+        fin_status = FinancialStatus.FINANCIALLY_BENEFICIAL
+    elif action_type == CommercialActionType.HOLD_CURRENT_PRICE and net_low >= Decimal("0"):
         fin_status = FinancialStatus.FINANCIALLY_BENEFICIAL
     else:
         fin_status = FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
@@ -115,6 +153,81 @@ def evaluate_commercial_alternative(
         financial_status=fin_status,
         reason_codes=tuple(codes),
     )
+
+
+def compute_network_fulfillment(
+    *,
+    location_stock: dict[str, int],
+    location_demand: dict[str, int],
+    transfers: list[tuple[str, str, int, bool]] | None = None,
+) -> dict[str, object]:
+    """Location-level inventory conservation model for network fulfillment (Phase 3-0D).
+
+    Each transfer tuple is `(source_loc, dest_loc, qty, arrives_in_time)`.
+    Physical inventory before sales is strictly conserved: transfers deduct from donor
+    and credit recipient ONLY when `arrives_in_time=True` (otherwise stock is in transit).
+    """
+    # One simultaneous plan. A receipt cannot fund another outbound leg
+    # without explicit sequencing and a second availability check.
+    outgoing: dict[str, int] = {}
+    for src, dst, qty, in_time in transfers or ():
+        if type(qty) is not int or qty <= 0 or type(in_time) is not bool:
+            raise ValueError("INVALID_TRANSFER_LINE: positive integer units and boolean arrival required")
+        outgoing[src] = outgoing.get(src, 0) + qty
+    for src, needed in outgoing.items():
+        if needed > location_stock.get(src, 0):
+            raise ValueError(f"transfer {needed} from {src} exceeds available donor stock {location_stock.get(src, 0)}")
+    stock = {}
+    for k, v in location_stock.items():
+        if type(v) is not int:
+            raise ValueError("NON_INTEGER_STOCK")
+        iv = int(v)
+        if iv < 0:
+            raise ValueError(f"negative stock {iv} at location {k}")
+        stock[k] = iv
+    for k, v in location_demand.items():
+        if type(v) is not int:
+            raise ValueError("NON_INTEGER_DEMAND")
+        if int(v) < 0:
+            raise ValueError(f"negative demand {v} at location {k}")
+    total_before = sum(stock.values())
+    in_transit = 0
+    executed_transfers: list[dict[str, object]] = []
+
+    for src, dst, qty, in_time in (transfers or []):
+        q = int(qty)
+        if q < 0:
+            raise ValueError(f"transfer quantity must be >= 0, got {q}")
+        if src == dst:
+            raise ValueError(f"self-transfer not allowed for location {src}")
+        avail = stock.get(src, 0)
+        if q > avail:
+            raise ValueError(f"transfer {q} from {src} exceeds available donor stock {avail}")
+        stock[src] = avail - q
+        if in_time:
+            stock[dst] = stock.get(dst, 0) + q
+        else:
+            in_transit += q
+        executed_transfers.append({
+            "source": src, "destination": dst, "qty": q, "arrives_in_time": bool(in_time),
+        })
+
+    total_after_transfers = sum(stock.values()) + in_transit
+    assert total_after_transfers == total_before
+
+    all_locs = sorted(set(stock) | set(location_demand))
+    fulfilled_by_loc = {loc: min(max(0, stock.get(loc, 0)), max(0, int(location_demand.get(loc, 0)))) for loc in all_locs}
+    lost_by_loc = {loc: max(0, int(location_demand.get(loc, 0)) - fulfilled_by_loc[loc]) for loc in all_locs}
+    return {
+        "total_physical_before_sales": total_before,
+        "in_transit_qty": in_transit,
+        "post_transfer_stock": stock,
+        "fulfilled_by_location": fulfilled_by_loc,
+        "lost_by_location": lost_by_loc,
+        "total_fulfilled": sum(fulfilled_by_loc.values()),
+        "total_lost": sum(lost_by_loc.values()),
+        "transfers": executed_transfers,
+    }
 
 
 def select_commercial_action(
@@ -157,9 +270,21 @@ def select_commercial_action(
         if hold is not None:
             codes = list(hold.reason_codes)
             if uncertain_or_unfav:
-                if any(a.financial_status == FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE for a in uncertain_or_unfav):
+                # Phase 3-R4 (Gate 2.4): neutral/no-op interventions cleanly prefer HOLD without
+                # spurious escalation unless an independent policy or uncertainty reason exists.
+                has_noop = any("NEUTRAL_OR_NOOP_INTERVENTION" in a.reason_codes for a in uncertain_or_unfav)
+                has_real_uncertain = any(
+                    a.financial_status == FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
+                    and "NEUTRAL_OR_NOOP_INTERVENTION" not in a.reason_codes
+                    for a in uncertain_or_unfav
+                )
+                has_unfav = any(a.financial_status == FinancialStatus.FINANCIALLY_UNFAVORABLE for a in uncertain_or_unfav)
+                if has_noop and not has_real_uncertain and not has_unfav:
+                    codes.append("NEUTRAL_INTERVENTION_HOLD_PREFERRED")
+                    return hold, False, tuple(codes)
+                if has_real_uncertain:
                     codes.append("INTERVENTION_INSUFFICIENT_FINANCIAL_EVIDENCE_REVIEW_REQUIRED")
-                if any(a.financial_status == FinancialStatus.FINANCIALLY_UNFAVORABLE for a in uncertain_or_unfav):
+                if has_unfav:
                     codes.append("INTERVENTION_FINANCIALLY_UNFAVORABLE_REVIEW_REQUIRED")
                 return hold, True, tuple(codes)
             codes.append("NO_FULLY_FEASIBLE_ADMISSIBLE_ACTION_ESCALATED")

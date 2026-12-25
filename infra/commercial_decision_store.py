@@ -1,6 +1,7 @@
 """PostgreSQL persistence, transactional approvals & queries for Phase 2E Commercial Agent."""
 from datetime import UTC, datetime
 import json
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -13,6 +14,7 @@ from contracts.events import (
     CommercialRecommendationDecidedPayload,
     EventEnvelope,
 )
+from engines.commercial_decision import compute_comm_fp
 from infra import audit
 from infra.events.store import publish_event
 
@@ -22,7 +24,16 @@ class CommercialRecNotFound(LookupError):
 
 
 class CommercialRecConflict(ValueError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason_codes: list[str] | None = None,
+        requires_regeneration: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.reason_codes = list(reason_codes or [])
+        self.requires_regeneration = bool(requires_regeneration)
 
 
 class CommercialRiskAckRequired(ValueError):
@@ -75,6 +86,10 @@ def supersede_pending_recommendations(
           AND sku = :sku AND location_scope = :loc
           AND status = 'PENDING'
           AND recommendation_id <> :excl
+          AND (origin_date, created_at) <= (
+              SELECT origin_date, created_at FROM commercial.recommendation
+              WHERE recommendation_id = :excl AND status = 'PENDING'
+          )
     """), {
         "wv": world_version, "sc": scenario_id, "sku": sku,
         "loc": location_scope, "excl": exclude_recommendation_id,
@@ -91,9 +106,7 @@ def persist_recommendation(
 ) -> tuple[str, UUID]:
     """Persist commercial recommendation idempotently with semantic conflict validation."""
     existing = conn.execute(text("""
-        SELECT recommendation_id, world_version, scenario_id, sku, category,
-               selected_action, stock_feasible, financial_status, escalation_required,
-               content_checksum, evidence_fingerprint
+        SELECT *
         FROM commercial.recommendation WHERE idempotency_key = :k
     """), {"k": idempotency_key}).mappings().first()
     if existing is not None:
@@ -108,6 +121,16 @@ def persist_recommendation(
             or bool(existing["escalation_required"]) != rec.escalation_required
             or existing["content_checksum"] != rec.content_checksum
             or existing["evidence_fingerprint"] != rec.evidence_fingerprint
+            or existing["evidence_snapshot"] != json.loads(json.dumps(rec.evidence_snapshot, default=str))
+            or existing["alternatives"] != [a.model_dump(mode="json") for a in rec.alternatives]
+            or existing["risk_classification"] != rec.risk_classification.value
+            or any(existing[k] != getattr(rec, k) for k in (
+                "location_scope", "origin_date", "competitive_ref_id", "inventory_ref_id",
+                "commodity_ref_id", "assumption_sensitive", "requires_human_approval",
+                "policy_version", "calculation_version", "agent_id", "agent_version",
+                "revenue_impact_vs_hold", "gross_margin_impact_vs_hold",
+                "net_contribution_low", "net_contribution_high",
+            ))
         ):
             raise CommercialRecConflict(
                 f"idempotency_key {idempotency_key!r} already exists with conflicting commercial recommendation"
@@ -122,16 +145,16 @@ def persist_recommendation(
             gross_margin_impact_vs_hold, net_contribution_low, net_contribution_high,
             stock_feasible, financial_status, risk_classification,
             assumption_sensitive, escalation_required, status, execution_status,
-            explanation, explanation_source, competitive_ref_id, inventory_ref_id,
+            explanation, explanation_source, competitive_ref_id, inventory_ref_id, commodity_ref_id,
             policy_version, calculation_version, evidence_fingerprint,
             content_checksum, requires_human_approval, estimation_flag,
-            reason_codes, assumptions, idempotency_key, expires_at
+            reason_codes, assumptions, evidence_snapshot, idempotency_key, expires_at
         ) VALUES (
             :rid, :run_id, :aid, :aver, :wv, :sc, :sku, :cat, :loc, :od,
             :act, CAST(:alts AS jsonb), :rev, :gm, :nlo, :nhi,
             :feas, :fstat, :rcls, :asens, :esc, :st, 'DISABLED_NO_COMMERCIAL_ACTION_EXECUTED',
-            :exp_txt, :exp_src, :cref, :iref, :pver, :cver, :efp, :chk,
-            :rha, 'ESTIMATE', :codes, :assump, :ikey, :exp_at
+            :exp_txt, :exp_src, :cref, :iref, :comm_ref, :pver, :cver, :efp, :chk,
+            :rha, 'ESTIMATE', :codes, :assump, CAST(:ev_snap AS jsonb), :ikey, :exp_at
         )
     """), {
         "rid": rec.recommendation_id, "run_id": rec.run_id, "aid": rec.agent_id,
@@ -146,10 +169,13 @@ def persist_recommendation(
         "esc": rec.escalation_required, "st": rec.status.value,
         "exp_txt": rec.explanation, "exp_src": rec.explanation_source,
         "cref": rec.competitive_ref_id, "iref": rec.inventory_ref_id,
+        "comm_ref": rec.commodity_ref_id,
         "pver": rec.policy_version, "cver": rec.calculation_version,
         "efp": rec.evidence_fingerprint, "chk": rec.content_checksum,
         "rha": rec.requires_human_approval, "codes": list(rec.reason_codes),
-        "assump": list(rec.assumptions), "ikey": idempotency_key, "exp_at": rec.expires_at,
+        "assump": list(rec.assumptions),
+        "ev_snap": json.dumps(rec.evidence_snapshot or {}, sort_keys=True, default=str),
+        "ikey": idempotency_key, "exp_at": rec.expires_at,
     })
 
     audit.append(
@@ -216,25 +242,261 @@ def decide_recommendation(
     outcome: str,
     actor_id: str,
     actor_role: str,
+    authorize_category: Callable[[str | None], None] | None = None,
     reason: str,
     shown_checksum: str,
     acknowledge_unvalidated_assumptions: bool = False,
 ) -> dict[str, Any]:
     if outcome not in ("APPROVED", "REJECTED"):
         raise ValueError(f"invalid outcome: {outcome}")
-    now = datetime.now(UTC)
     with engine.begin() as conn:
+        # Acquire the writer lock before the recommendation row, matching generation order.
+        if outcome == "APPROVED":
+            sku = conn.execute(text(
+                "SELECT sku FROM commercial.recommendation WHERE recommendation_id = :id"
+            ), {"id": recommendation_id}).scalar_one_or_none()
+            if sku is None:
+                raise CommercialRecNotFound(f"commercial recommendation {recommendation_id} not found")
+            conn.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                {"k": f"national_price_sku:{sku}"},
+            )
         row = conn.execute(text(
             "SELECT * FROM commercial.recommendation WHERE recommendation_id = :id FOR UPDATE"
         ), {"id": recommendation_id}).mappings().first()
         if row is None:
             raise CommercialRecNotFound(f"commercial recommendation {recommendation_id} not found")
+        if authorize_category is not None:
+            # Bind category authority to the locked recommendation and product.
+            category = conn.execute(text("""
+                SELECT category FROM core.product
+                WHERE sku = :sku AND world_version = :wv FOR SHARE
+            """), {"sku": row["sku"], "wv": row["world_version"]}).scalar_one_or_none()
+            authorize_category(category)
         if row["status"] != "PENDING":
-            raise CommercialRecConflict(f"recommendation already in terminal state {row['status']}")
-        if row["expires_at"] < now:
-            raise CommercialRecConflict("recommendation has expired")
+            raise CommercialRecConflict(
+                f"recommendation already in terminal state {row['status']}",
+                reason_codes=[f"TERMINAL_STATUS_{row['status']}"],
+                requires_regeneration=False,
+            )
+        now = datetime.now(UTC)
+        if row["expires_at"] <= now:
+            raise CommercialRecConflict(
+                "recommendation has expired",
+                reason_codes=["RECOMMENDATION_EXPIRED"],
+                requires_regeneration=True,
+            )
         if shown_checksum != row["content_checksum"]:
-            raise CommercialRecConflict("shown_checksum does not match current recommendation checksum")
+            raise CommercialRecConflict(
+                "shown_checksum does not match current recommendation checksum",
+                reason_codes=["CHECKSUM_MISMATCH"],
+                requires_regeneration=True,
+            )
+        # Phase 3-R6: coordinate approval with concurrent forecast & ETA writers via shared per-SKU advisory lock
+        if outcome == "APPROVED":
+            stale_reasons: list[str] = []
+            stale_details: list[str] = []
+
+            from agents.commercial.data import business_cutoff
+
+            biz_cutoff = business_cutoff(row["origin_date"])
+            if row["competitive_ref_id"] is not None:
+                c_row = conn.execute(
+                    text("SELECT status, expires_at FROM recs.recommendation WHERE id = :id FOR SHARE"),
+                    {"id": row["competitive_ref_id"]},
+                ).mappings().first()
+                c_st = c_row["status"] if c_row else None
+                c_exp = c_row["expires_at"] if c_row else None
+                if c_st not in ("PENDING", "APPROVED") or (c_exp is not None and c_exp <= biz_cutoff):
+                    stale_reasons.append("STALE_COMPETITIVE_REF")
+                    stale_details.append(f"competitive ref {row['competitive_ref_id']} status={c_st!r} expires_at={c_exp}")
+            if row["inventory_ref_id"] is not None:
+                i_row = conn.execute(
+                    text("SELECT status, expires_at FROM inventory.recommendation WHERE recommendation_id = :id FOR SHARE"),
+                    {"id": row["inventory_ref_id"]},
+                ).mappings().first()
+                i_st = i_row["status"] if i_row else None
+                i_exp = i_row["expires_at"] if i_row else None
+                if i_st not in ("PENDING", "APPROVED") or (i_exp is not None and i_exp <= now):
+                    stale_reasons.append("STALE_INVENTORY_REF")
+                    stale_details.append(f"inventory ref {row['inventory_ref_id']} status={i_st!r} expires_at={i_exp}")
+            if row.get("commodity_ref_id") is not None:
+                m_st = conn.execute(
+                    text("SELECT cost_status FROM commodity.cost_estimate WHERE estimate_id = :id FOR SHARE"),
+                    {"id": row["commodity_ref_id"]},
+                ).scalar()
+                if m_st != "ESTIMATE":
+                    stale_reasons.append("STALE_COMMODITY_REF")
+                    stale_details.append(f"commodity cost estimate {row['commodity_ref_id']} cost_status={m_st!r}")
+
+            ev_snap = row.get("evidence_snapshot") or {}
+            if isinstance(ev_snap, str):
+                ev_snap = json.loads(ev_snap)
+
+            # Fail closed on migrated/empty evidence snapshot
+            if not isinstance(ev_snap, dict) or not ev_snap:
+                stale_reasons.append("MISSING_EVIDENCE_SNAPSHOT")
+                stale_details.append("evidence_snapshot is empty; cannot verify freshness")
+            else:
+                from agents.commercial.data import load_commercial_evidence, resolve_eligible_forecast_window
+                from policy import load_policy_snapshot
+
+                # Do not trust a stored pair of identifiers without re-deriving it.
+                fp = compute_comm_fp(ev_snap)
+                if (fp != row["evidence_fingerprint"] or
+                        compute_comm_fp({"ev_fp": fp, "action": row["selected_action"]}) != row["content_checksum"]):
+                    stale_reasons.append("EVIDENCE_INTEGRITY_MISMATCH")
+                    stale_details.append("stored decision and evidence identifiers disagree")
+                if ev_snap.get("evidence_origin") not in ("POSTGRESQL", "DIRECT_CALL"):
+                    stale_reasons.append("UNKNOWN_EVIDENCE_ORIGIN")
+                    stale_details.append("unverifiable evidence origin")
+                # Policy drift check
+                rec_pol_sha = ev_snap.get("policy_file_sha256")
+                if not isinstance(rec_pol_sha, str):
+                    stale_reasons.append("STALE_POLICY_DIGEST")
+                    stale_details.append("missing policy hash")
+                else:
+                    cur_pol_sha = load_policy_snapshot("commercial_decision.v1").sha256
+                    if cur_pol_sha != rec_pol_sha:
+                        stale_reasons.append("STALE_POLICY_DIGEST")
+                        stale_details.append(f"policy sha256 changed {rec_pol_sha[:12]} -> {cur_pol_sha[:12]}")
+
+                # Shared target-date forecast window resolver (same logic as generation!)
+                recorded_fc_id = ev_snap.get("forecast_run_id")
+                latest_fc_id, _fc_by_store, _fc_dates, _fc_dups = resolve_eligible_forecast_window(
+                    conn,
+                    world_version=row["world_version"],
+                    scenario_id=row["scenario_id"],
+                    sku=row["sku"],
+                    origin_date=row["origin_date"],
+                    location_scope=row["location_scope"],
+                )
+                latest_fc_str = str(latest_fc_id) if latest_fc_id is not None else None
+                if latest_fc_str is not None and latest_fc_str != recorded_fc_id:
+                    stale_reasons.append("STALE_FORECAST_RUN")
+                    stale_details.append(f"forecast_run_id changed from {recorded_fc_id!r} to {latest_fc_str!r}")
+                elif recorded_fc_id is not None and latest_fc_str is None:
+                    stale_reasons.append("STALE_FORECAST_RUN")
+                    stale_details.append(f"forecast_run_id {recorded_fc_id!r} is no longer eligible")
+
+                # Revalidate tracked inbound shipment ETA revisions
+                tracked_etas = ev_snap.get("tracked_eta_revisions") or {}
+                if isinstance(tracked_etas, dict):
+                    for ship_id_str, rec_rev_id in tracked_etas.items():
+                        cur_rev_id = conn.execute(text("""
+                            SELECT revision_id
+                            FROM inventory.inbound_eta_revision
+                            WHERE shipment_id = :sid AND revision_kind = 'PLANNING'
+                              AND available_at <= :cutoff
+                            ORDER BY available_at DESC, effective_at DESC, is_initial ASC, revision_id DESC
+                            LIMIT 1
+                        """), {"sid": UUID(str(ship_id_str)), "cutoff": biz_cutoff}).scalar()
+                        cur_rev_str = str(cur_rev_id) if cur_rev_id is not None else None
+                        if cur_rev_str != str(rec_rev_id):
+                            stale_reasons.append("STALE_TRANSFER_ETA")
+                            stale_details.append(f"shipment {ship_id_str} latest ETA revision {cur_rev_str!r} != {rec_rev_id!r}")
+
+                # Revalidate transfer lane activity / lead time / cost / case pack / capacity
+                tx_ev = ev_snap.get("transfer_evidence") or []
+                if isinstance(tx_ev, list):
+                    for item in tx_ev:
+                        if not isinstance(item, dict) or item.get("kind") != "VALIDATED_TRANSFER_LINE":
+                            continue
+                        lane_id = item.get("lane_id")
+                        if not lane_id:
+                            continue
+                        lane_row = conn.execute(text("""
+                            SELECT is_active, lead_time_days, unit_transfer_cost, case_pack_units, max_capacity_units
+                            FROM inventory.transfer_lane
+                            WHERE lane_id = :lid FOR SHARE
+                        """), {"lid": lane_id}).mappings().first()
+                        if lane_row is None or not bool(lane_row["is_active"]):
+                            stale_reasons.append("STALE_TRANSFER_LANE")
+                            stale_details.append(f"lane {lane_id} missing or inactive")
+                        else:
+                            rec_lt = item.get("lead_time_days")
+                            cur_lt = int(lane_row["lead_time_days"]) if lane_row["lead_time_days"] is not None else None
+                            rec_uc = item.get("unit_transfer_cost")
+                            cur_uc = str(lane_row["unit_transfer_cost"]) if lane_row["unit_transfer_cost"] is not None else None
+                            if (cur_lt != rec_lt or cur_uc != rec_uc
+                                    or lane_row["case_pack_units"] != item.get("case_pack_units")
+                                    or lane_row["max_capacity_units"] != item.get("max_capacity_units")):
+                                stale_reasons.append("STALE_TRANSFER_LANE")
+                                stale_details.append(f"lane {lane_id} parameters changed (lt={cur_lt}, cost={cur_uc})")
+
+                # Full re-resolution for DB-backed PostgreSQL recommendations (catches first ETA,
+                # price changes, commodity cost revisions, reservations, commitments, movements, etc.)
+                if ev_snap.get("evidence_origin") == "POSTGRESQL":
+                    from datetime import date as _date
+                    dl_raw = ev_snap.get("demand_deadline")
+                    dl_val = _date.fromisoformat(dl_raw) if isinstance(dl_raw, str) else None
+                    cur_ev = load_commercial_evidence(
+                        conn,
+                        sku=row["sku"],
+                        world_version=row["world_version"],
+                        scenario_id=row["scenario_id"],
+                        origin_date=row["origin_date"],
+                        location_scope=row["location_scope"],
+                        competitive_ref_id=row["competitive_ref_id"],
+                        inventory_ref_id=row["inventory_ref_id"],
+                        # Resolve the latest eligible cost, including new inserts.
+                        commodity_ref_id=None,
+                        demand_deadline=dl_val,
+                    )
+                    if not cur_ev.found:
+                        stale_reasons.append("INCOMPLETE_CURRENT_EVIDENCE")
+                        stale_details.append("current evidence is no longer complete")
+                    if cur_ev.commodity_ref_id != row.get("commodity_ref_id"):
+                        stale_reasons.append("STALE_COMMODITY_REF")
+                        stale_details.append("latest eligible commodity estimate changed")
+                    if cur_ev.inventory_ref_id != row.get("inventory_ref_id"):
+                        stale_reasons.append("STALE_INVENTORY_REF")
+                        stale_details.append("applicable inventory reference changed")
+                    if str(cur_ev.unit_cost) != ev_snap.get("unit_cost") or cur_ev.category != row["category"]:
+                        stale_reasons.append("STALE_PRODUCT")
+                        stale_details.append("underlying cost or product category changed")
+                    if str(cur_ev.match_price) != ev_snap.get("match_price"):
+                        stale_reasons.append("STALE_COMPETITIVE_REF")
+                        stale_details.append("competitive proposal changed")
+                    if (cur_ev.forecast_coverage_by_store != ev_snap.get("forecast_coverage_by_store")
+                            or cur_ev.demand_basis != ev_snap.get("demand_basis")
+                            or cur_ev.forecast_missing_periods != ev_snap.get("forecast_missing_periods")):
+                        stale_reasons.append("STALE_DEMAND_BASIS")
+                        stale_details.append("forecast or fallback coverage changed")
+                    if cur_ev.transfer_evidence != ev_snap.get("transfer_evidence"):
+                        stale_reasons.append("STALE_TRANSFER_PLAN")
+                        stale_details.append("transfer line identity, donor, terms or costs changed")
+                    if str(cur_ev.current_price) != str(ev_snap.get("current_price")):
+                        stale_reasons.append("STALE_OUR_PRICE")
+                        stale_details.append(f"our_price changed {ev_snap.get('current_price')} -> {cur_ev.current_price}")
+                    if cur_ev.location_stock != ev_snap.get("location_stock"):
+                        stale_reasons.append("STALE_INVENTORY_STATE")
+                        stale_details.append("authoritative location_stock (movements/reservations/commitments) changed")
+                    if cur_ev.location_demand != ev_snap.get("location_demand"):
+                        stale_reasons.append("STALE_FORECAST_RUN")
+                        stale_details.append("resolved per-store demand changed")
+                    cur_tx_norm = (
+                        sorted([[str(s), str(d), int(q), bool(t)] for s, d, q, t in cur_ev.transfer_lines])
+                        if cur_ev.transfer_lines is not None
+                        else None
+                    )
+                    if cur_tx_norm != ev_snap.get("transfer_lines"):
+                        stale_reasons.append("STALE_TRANSFER_PLAN")
+                        stale_details.append("validated transfer lines changed")
+                    if (cur_ev.tracked_eta_revisions or None) != (ev_snap.get("tracked_eta_revisions") or None):
+                        stale_reasons.append("STALE_TRANSFER_ETA")
+                        stale_details.append("tracked ETA revisions changed (including newly added shipment)")
+                    if str(cur_ev.projected_unit_cost) != str(ev_snap.get("projected_unit_cost")):
+                        stale_reasons.append("STALE_COMMODITY_REF")
+                        stale_details.append(f"projected_unit_cost changed {ev_snap.get('projected_unit_cost')} -> {cur_ev.projected_unit_cost}")
+
+            if stale_reasons:
+                dedup_reasons = list(dict.fromkeys(stale_reasons))
+                raise CommercialRecConflict(
+                    f"authoritative evidence is stale ({'; '.join(stale_details)}); requires_regeneration=true",
+                    reason_codes=dedup_reasons,
+                    requires_regeneration=True,
+                )
         # Phase 2E-F (F05): enforce director-only authority on escalated approvals server-side
         if outcome == "APPROVED" and row["escalation_required"] and actor_role != "category_director":
             raise CommercialAuthorityError(

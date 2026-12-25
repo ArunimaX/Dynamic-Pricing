@@ -97,7 +97,7 @@ def test_commercial_scenarios_e1_to_e6_and_e10():
     )
     assert miss_cost.financial_status == FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
 
-    # E3 + E6: Commercial LangGraph Agent with SNK-004 transfer-supported MATCH & halo
+    # E3 + E6: Commercial LangGraph Agent with SNK-004 transfer-supported MATCH & halo (grounded lines)
     st = run_commercial_agent(
         sku="SNK-004", category="snacks", world_version="w1-44d77103e6",
         origin_date=date(2026, 11, 29),
@@ -105,6 +105,10 @@ def test_commercial_scenarios_e1_to_e6_and_e10():
         hold_demand=85, match_demand=125, available_inventory=90,
         transfer_qty=40, transfer_cost_low=Decimal("4.80"), transfer_cost_high=Decimal("12.80"),
         kvi_halo_margin_per_extra_unit=Decimal("0.30"),
+        location_stock={"ST-N01": 90, "WH-1": 40},
+        location_demand={"ST-N01": 85},
+        match_location_demand={"ST-N01": 125},
+        transfer_lines=[("WH-1", "ST-N01", 40, True)],
     )
     rec = st["recommendation"]
     assert rec.selected_action == CommercialActionType.MATCH_WITH_TRANSFER
@@ -222,7 +226,7 @@ def test_f01_f02_f03_commercial_correctness_and_halo_reversal():
     with pytest.raises(ValueError, match="must not be empty"):
         select_commercial_action([])
 
-    # F03: Halo reversal via FULL counterfactual reevaluation in Commercial Agent
+    # F03: Halo reversal via FULL counterfactual reevaluation in Commercial Agent (grounded lines)
     # SNK-004: 2.00->1.80, cost=1.20, hold=85, match=125, avail=90, transfer=40, cost=4.80..12.80, halo=0.30
     st = run_commercial_agent(
         sku="SNK-004", category="snacks", world_version="w1-44d77103e6",
@@ -231,6 +235,10 @@ def test_f01_f02_f03_commercial_correctness_and_halo_reversal():
         hold_demand=85, match_demand=125, available_inventory=90,
         transfer_qty=40, transfer_cost_low=Decimal("4.80"), transfer_cost_high=Decimal("12.80"),
         kvi_halo_margin_per_extra_unit=Decimal("0.30"),
+        location_stock={"ST-N01": 90, "WH-1": 40},
+        location_demand={"ST-N01": 85},
+        match_location_demand={"ST-N01": 125},
+        transfer_lines=[("WH-1", "ST-N01", 40, True)],
     )
     rec = st["recommendation"]
     assert rec.selected_action == CommercialActionType.MATCH_WITH_TRANSFER

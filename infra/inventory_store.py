@@ -248,6 +248,7 @@ def _verify_reservation_matches(conn: Connection, r: StockReservation) -> None:
 
 
 def insert_reservations(conn: Connection, reservations: Sequence[StockReservation]) -> dict[str, int]:
+    """Insert reservations idempotently under per-SKU locks."""
     lock_skus(conn, [r.sku for r in reservations])
     sql = text("""
         INSERT INTO inventory.reservation
@@ -326,6 +327,12 @@ def transition_reservation(
     if new_status not in (ReservationStatus.RELEASED, ReservationStatus.CONSUMED, ReservationStatus.EXPIRED):
         raise ValueError(f"cannot transition reservation to {new_status}")
     avail = available_at or event_at
+    # Use the same lock order as approval: SKU first, then the mutable row.
+    sku = conn.execute(text(
+        "SELECT sku FROM inventory.reservation WHERE reservation_id = :rid"
+    ), {"rid": reservation_id}).scalar_one_or_none()
+    if sku is not None:
+        lock_skus(conn, [sku])
 
     cur = conn.execute(
         text("""
@@ -393,6 +400,12 @@ def transition_reservation(
 
 def append_eta_revision(conn: Connection, rev: InboundEtaRevision) -> bool:
     """Append an immutable ETA revision idempotently; raise on conflicting payload."""
+    ship_sku = conn.execute(
+        text("SELECT sku FROM inventory.inbound_shipment WHERE shipment_id = :sid"),
+        {"sid": rev.shipment_id},
+    ).scalar()
+    if ship_sku is not None:
+        lock_skus(conn, [str(ship_sku)])
     row = conn.execute(
         text("""
             INSERT INTO inventory.inbound_eta_revision

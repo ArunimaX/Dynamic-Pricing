@@ -34,6 +34,13 @@ SUPPORTED_EVENT_TYPES: dict[str, set[str]] = {
     "commercial.recommendation.created.v1": {"1.0.0"},
     "commercial.recommendation.decided.v1": {"1.0.0"},
     "commercial.escalation_required.v1": {"1.0.0"},
+    "commodity.quote.observed.v1": {"1.0.0"},
+    "commodity.quote.corrected.v1": {"1.0.0"},
+    "commodity.market_signal.detected.v1": {"1.0.0"},
+    "commodity.cost_estimated.v1": {"1.0.0"},
+    "commodity.recommendation.created.v1": {"1.0.0"},
+    "commodity.recommendation.decided.v1": {"1.0.0"},
+    "commodity.margin_risk.detected.v1": {"1.0.0"},
 }
 
 
@@ -273,6 +280,62 @@ class CommercialEscalationRequiredPayload(_Strict):
     reason_codes: tuple[str, ...] = ()
 
 
+class CommodityQuoteEventPayload(_Strict):
+    quote_id: UUID
+    commodity_id: str = Field(min_length=1)
+    source_obs_id: str = Field(min_length=1)
+    source_revision: int = Field(ge=1)
+    normalized_price_gbp: Decimal | None = None
+    status: str = Field(min_length=1)
+    content_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CommodityMarketSignalPayload(_Strict):
+    commodity_id: str = Field(min_length=1)
+    as_of_date: str = Field(min_length=10, max_length=10)
+    signal_type: str = Field(min_length=1)
+    latest_price_gbp: Decimal | None = None
+    weekly_change_pct: Decimal | None = None
+
+
+class CommodityCostEstimatedPayload(_Strict):
+    estimate_id: UUID
+    commodity_id: str = Field(min_length=1)
+    sku: str = Field(min_length=1)
+    previous_unit_cost: Decimal = Field(ge=0)
+    projected_unit_cost: Decimal = Field(ge=0)
+    effective_saving_per_unit: Decimal
+    cost_status: str = Field(min_length=1)
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CommodityRecommendationCreatedPayload(_Strict):
+    recommendation_id: UUID
+    agent_run_id: UUID
+    commodity_id: str = Field(min_length=1)
+    sku: str = Field(min_length=1)
+    recommended_action: str = Field(min_length=1)
+    escalation_required: bool
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CommodityRecommendationDecidedPayload(_Strict):
+    recommendation_id: UUID
+    approval_id: UUID
+    outcome: Literal["APPROVED", "REJECTED"]
+    actor_id: str = Field(min_length=1)
+    execution_status: Literal["DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED"] = "DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED"
+
+
+class CommodityMarginRiskPayload(_Strict):
+    recommendation_id: UUID
+    commodity_id: str = Field(min_length=1)
+    sku: str = Field(min_length=1)
+    risk_classification: str = Field(min_length=1)
+    reason_codes: tuple[str, ...] = ()
+
+
 PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "competitive.recommendation.created.v1": CompetitiveRecommendationCreatedPayload,
     "inventory.snapshot.created.v1": InventorySnapshotCreatedPayload,
@@ -287,6 +350,13 @@ PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "commercial.recommendation.created.v1": CommercialRecommendationCreatedPayload,
     "commercial.recommendation.decided.v1": CommercialRecommendationDecidedPayload,
     "commercial.escalation_required.v1": CommercialEscalationRequiredPayload,
+    "commodity.quote.observed.v1": CommodityQuoteEventPayload,
+    "commodity.quote.corrected.v1": CommodityQuoteEventPayload,
+    "commodity.market_signal.detected.v1": CommodityMarketSignalPayload,
+    "commodity.cost_estimated.v1": CommodityCostEstimatedPayload,
+    "commodity.recommendation.created.v1": CommodityRecommendationCreatedPayload,
+    "commodity.recommendation.decided.v1": CommodityRecommendationDecidedPayload,
+    "commodity.margin_risk.detected.v1": CommodityMarginRiskPayload,
 }
 
 
@@ -304,6 +374,12 @@ EventPayload = (
     | CommercialRecommendationCreatedPayload
     | CommercialRecommendationDecidedPayload
     | CommercialEscalationRequiredPayload
+    | CommodityQuoteEventPayload
+    | CommodityMarketSignalPayload
+    | CommodityCostEstimatedPayload
+    | CommodityRecommendationCreatedPayload
+    | CommodityRecommendationDecidedPayload
+    | CommodityMarginRiskPayload
 )
 
 

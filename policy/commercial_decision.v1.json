@@ -13,6 +13,6 @@
     "ASSUMPTION: KVI halo margin £0.30/extra unit is a provisional synthetic assumption (PA-01).",
     "ASSUMPTION: KVI elasticity multiplier 1.8 is a provisional synthetic assumption (PA-02).",
     "ASSUMPTION: Transfer costs £0.12-£0.32/unit are provisional synthetic assumptions (INV-S5).",
-    "ASSUMPTION: Future Commodity, Promotion, and Customer Intent agents are NOT implemented and contribute zero synthetic inputs."
+    "ASSUMPTION: Future Promotion and Customer Intent agents are NOT implemented and contribute zero synthetic inputs."
   ]
 }

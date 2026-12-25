@@ -81,6 +81,12 @@ def persist_forecast_run(
     """
     if not results:
         raise ValueError("cannot persist an empty forecast run")
+    # Serialize with commercial approval revalidation for the affected SKU(s)
+    for sku in sorted({str(r.sku) for r in results}):
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"national_price_sku:{sku}"},
+        )
     first = results[0]
     horizon_days = max((len(r.steps) for r in results), default=1)
     total_rows = sum(len(r.steps) for r in results)

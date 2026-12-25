@@ -37,6 +37,7 @@ def _optimize_node(state: InventoryAgentState) -> InventoryAgentState:
         donors=state["donors"],
         recipients=state["recipients"],
         case_pack_qty=state.get("case_pack_qty", 10),
+        allowed_edges=state.get("allowed_edges"),
     )
     return {**state, "plan": plan}
 
@@ -145,6 +146,7 @@ def run_allocation_agent(
     donors: list[DonorLocationState],
     recipients: list[RecipientDemandState],
     case_pack_qty: int = 10,
+    allowed_edges: set[tuple[str, str]] | None = None,
     run_id: UUID | None = None,
 ) -> InventoryAgentState:
     app = build_inventory_graph()
@@ -157,6 +159,7 @@ def run_allocation_agent(
         "case_pack_qty": case_pack_qty,
         "donors": donors,
         "recipients": recipients,
+        "allowed_edges": allowed_edges,
         "errors": [],
     }
     return app.invoke(initial)

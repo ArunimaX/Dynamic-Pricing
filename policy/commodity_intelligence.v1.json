@@ -1,0 +1,46 @@
+{
+  "policy_version": "commodity_intelligence@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_MVP",
+  "assumptions": {
+    "CP-01_sustained_move_threshold_pct": {
+      "value": "5.0",
+      "unit": "percent",
+      "description": "Minimum 7-day or 28-day commodity price move to trigger sustained decline/increase signal."
+    },
+    "CP-02_shock_zscore_threshold": {
+      "value": "3.0",
+      "unit": "mad_sigma",
+      "description": "Robust MAD-based threshold to classify a single-period sudden price shock."
+    },
+    "CP-03_stale_quote_max_age_days": {
+      "value": 7,
+      "unit": "days",
+      "description": "Maximum calendar age before an observed commodity quote is marked stale."
+    },
+    "CP-04_extreme_jump_quarantine_pct": {
+      "value": "40.0",
+      "unit": "percent",
+      "description": "Single-observation jump exceeding this threshold is flagged for review/quarantine."
+    },
+    "CP-05_default_min_margin_pct": {
+      "value": "10.0",
+      "unit": "percent",
+      "description": "Minimum gross margin percentage floor for retail price reduction review."
+    },
+    "CP-06_high_value_escalation_gbp": {
+      "value": "25.00",
+      "unit": "GBP",
+      "description": "Absolute estimated total impact threshold requiring category director escalation."
+    },
+    "CP-07_material_cost_change_pct": {
+      "value": "2.0",
+      "unit": "percent",
+      "description": "Minimum projected unit COGS change to emit an actionable opportunity."
+    },
+    "CP-08_min_forecast_history_points": {
+      "value": 28,
+      "unit": "observations",
+      "description": "Minimum valid observations required to produce statistical commodity forecasts."
+    }
+  }
+}

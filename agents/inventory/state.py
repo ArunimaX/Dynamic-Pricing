@@ -21,6 +21,7 @@ class InventoryAgentState(TypedDict, total=False):
     case_pack_qty: int
     donors: list[DonorLocationState]
     recipients: list[RecipientDemandState]
+    allowed_edges: set[tuple[str, str]] | None
     plan: AllocationPlan
     impacts: list[InventoryImpactEstimate]
     recommendations: list[InventoryRecommendation]

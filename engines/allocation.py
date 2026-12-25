@@ -48,6 +48,7 @@ def optimize_allocation(
     recipients: list[RecipientDemandState],
     case_pack_qty: int = 10,
     max_states: int = 50000,
+    allowed_edges: set[tuple[str, str]] | None = None,
 ) -> AllocationPlan:
     """Allocate integer case-pack transfers across donors and recipients simultaneously."""
     if case_pack_qty < 1:
@@ -76,6 +77,9 @@ def optimize_allocation(
             continue
         for r in sorted(recipients, key=lambda x: x.location_id):
             if d.location_id == r.location_id or r.required_qty <= 0:
+                continue
+            # Phase 3-R3 (R3-02): enforce explicit directed transfer-lane eligibility when provided
+            if allowed_edges is not None and (d.location_id, r.location_id) not in allowed_edges:
                 continue
             cap = max_donor
             if d.lane_capacity is not None:

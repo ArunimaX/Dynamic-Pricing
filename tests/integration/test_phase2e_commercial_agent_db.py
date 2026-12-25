@@ -92,6 +92,10 @@ def test_commercial_agent_e2e_persistence_api_approval_and_audit(seeded_db):
         hold_demand=85, match_demand=125, available_inventory=90,
         transfer_qty=40, transfer_cost_low=Decimal("4.80"), transfer_cost_high=Decimal("12.80"),
         kvi_halo_margin_per_extra_unit=Decimal("0.30"),
+        location_stock={"ST-N01": 90, "WH-1": 40},
+        location_demand={"ST-N01": 85},
+        match_location_demand={"ST-N01": 125},
+        transfer_lines=[("WH-1", "ST-N01", 40, True)],
     )
     rec = st["recommendation"]
     ikey = f"comm-e2e-{rec.recommendation_id}"
@@ -206,8 +210,10 @@ def test_f06_f07_f08_event_driven_db_backed_agent_consumers(seeded_db):
         ev_miss = load_allocation_evidence(conn, sku="NO-SUCH-SKU", world_version=wv, origin_date=origin)
         assert ev_miss.found is False and ev_miss.missing_reasons
 
-        ev_comm = load_commercial_evidence(conn, sku="SNK-004", world_version=wv, origin_date=origin)
-        assert ev_comm.found is True and ev_comm.current_price is not None
+        # Phase 3-0A: explicit nonexistent competitive_ref_id MUST fail closed (NO raw competitor fallback!)
+        ev_bad_ref = load_commercial_evidence(conn, sku="SNK-004", world_version=wv, origin_date=origin, competitive_ref_id=uuid4())
+        assert ev_bad_ref.found is False
+        assert any("COMPETITIVE_REF_NOT_FOUND" in r for r in ev_bad_ref.missing_reasons)
 
     with eng.begin() as conn:
         register_inventory_subscriptions(conn)

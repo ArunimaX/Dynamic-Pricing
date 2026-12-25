@@ -5,7 +5,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from contracts.forecasting import FinancialStatus, RiskClassification
 from contracts.models import _Strict
@@ -15,6 +15,7 @@ COMMERCIAL_CONTRACT_VERSION = "1.0.0"
 
 class CommercialActionType(StrEnum):
     HOLD_CURRENT_PRICE = "HOLD_CURRENT_PRICE"
+    HOLD_WITH_TRANSFER = "HOLD_WITH_TRANSFER"
     MATCH_COMPETITOR = "MATCH_COMPETITOR"
     BEAT_COMPETITOR = "BEAT_COMPETITOR"
     MATCH_WITH_TRANSFER = "MATCH_WITH_TRANSFER"
@@ -63,6 +64,38 @@ class CommercialAlternative(_Strict):
     financial_status: FinancialStatus = FinancialStatus.INSUFFICIENT_FINANCIAL_EVIDENCE
     reason_codes: tuple[str, ...] = ()
 
+    @model_validator(mode="after")
+    def _validate_intervals(self) -> "CommercialAlternative":
+        for name, val in (
+            ("transfer_cost_low", self.transfer_cost_low),
+            ("transfer_cost_high", self.transfer_cost_high),
+            ("net_incremental_impact_low", self.net_incremental_impact_low),
+            ("net_incremental_impact_high", self.net_incremental_impact_high),
+        ):
+            if val is not None and not val.is_finite():
+                raise ValueError(f"{name} must be finite, got {val!r}")
+        if self.transfer_cost_low is not None and self.transfer_cost_low < 0:
+            raise ValueError(f"transfer_cost_low must be >= 0, got {self.transfer_cost_low!r}")
+        if self.transfer_cost_high is not None and self.transfer_cost_high < 0:
+            raise ValueError(f"transfer_cost_high must be >= 0, got {self.transfer_cost_high!r}")
+        if (
+            self.transfer_cost_low is not None
+            and self.transfer_cost_high is not None
+            and self.transfer_cost_low > self.transfer_cost_high
+        ):
+            raise ValueError(
+                f"transfer_cost_low ({self.transfer_cost_low}) must be <= transfer_cost_high ({self.transfer_cost_high})"
+            )
+        if (
+            self.net_incremental_impact_low is not None
+            and self.net_incremental_impact_high is not None
+            and self.net_incremental_impact_low > self.net_incremental_impact_high
+        ):
+            raise ValueError(
+                f"net_incremental_impact_low ({self.net_incremental_impact_low}) must be <= net_incremental_impact_high ({self.net_incremental_impact_high})"
+            )
+        return self
+
 
 class CommercialRecommendation(_Strict):
     recommendation_id: UUID
@@ -92,6 +125,7 @@ class CommercialRecommendation(_Strict):
     explanation_source: Literal["template", "llm"] = "template"
     competitive_ref_id: UUID | None = None
     inventory_ref_id: UUID | None = None
+    commodity_ref_id: UUID | None = None
     policy_version: str = "commercial_decision@1.0.0"
     calculation_version: str = "comm-engine@1.0.0"
     evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -101,6 +135,7 @@ class CommercialRecommendation(_Strict):
     estimation_flag: Literal["ESTIMATE"] = "ESTIMATE"
     reason_codes: tuple[str, ...] = ()
     assumptions: tuple[str, ...] = ()
+    evidence_snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
 class CommercialDecisionRequest(_Strict):
