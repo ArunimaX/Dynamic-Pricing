@@ -7,12 +7,24 @@ const gbpRound = new Intl.NumberFormat("en-GB", { style: "currency", currency: "
 export const price = (v: string | number | null | undefined) => (v == null ? "–" : gbpFmt.format(Number(v)));
 /** Money totals: whole pounds (£853). */
 export const money = (v: string | number | null | undefined) => (v == null ? "–" : gbpRound.format(Number(v)));
-export const pct = (v: string | number, digits = 2) => `${Number(v).toFixed(digits)}%`;
-export const count = (v: string | number) => Math.round(Number(v)).toLocaleString("en-GB");
+export const pct = (v: string | number | null | undefined, digits = 2) => {
+  if (v === null || v === undefined || v === "") return "–";
+  const n = Number(v);
+  return Number.isFinite(n) ? `${n.toFixed(digits)}%` : "–";
+};
+export const count = (v: string | number | null | undefined) => {
+  if (v === null || v === undefined || v === "") return "–";
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n).toLocaleString("en-GB") : "–";
+};
 
 export const COMPETITORS: Record<string, string> = { DISC: "the Discounter", MAIN: "the Mainstream rival" };
-export const competitor = (id: string) => COMPETITORS[id] ?? id;
-export const Competitor = (id: string) => { const c = competitor(id); return c.charAt(0).toUpperCase() + c.slice(1); };
+export const competitor = (id: string | null | undefined) => (id ? (COMPETITORS[id] ?? id) : "competitor unavailable");
+export const Competitor = (id: string | null | undefined) => {
+  if (!id) return "Competitor unavailable";
+  const c = competitor(id);
+  return c.charAt(0).toUpperCase() + c.slice(1);
+};
 
 /** HOLD / MATCH / BEAT in everyday words. */
 export const OPTION_LABEL: Record<string, string> = {
@@ -20,11 +32,13 @@ export const OPTION_LABEL: Record<string, string> = {
   MATCH: "Match their price",
   BEAT: "Go below their price",
 };
-export const optionLabel = (name: string) => OPTION_LABEL[name] ?? name;
+export const optionLabel = (name: string | null | undefined) => (name ? (OPTION_LABEL[name] ?? name) : "Option unavailable");
 
-export function suggestionHeadline(option: string, from: string, to: string) {
-  if (option === "HOLD") return `Keep the price at ${price(from)}`;
-  return `Lower the price from ${price(from)} to ${price(to)}`;
+export function suggestionHeadline(option: string | null | undefined, from: string | null | undefined, to: string | null | undefined) {
+  if (option === "HOLD") return from != null ? `Keep the price at ${price(from)}` : "Keep the current price";
+  if (from != null && to != null) return `Lower the price from ${price(from)} to ${price(to)}`;
+  if (to != null) return `Set the price to ${price(to)}`;
+  return "Price change recommendation";
 }
 
 /** "0.100" + "kg" -> "100 g"; "1.800" + "l" -> "1.8 L". */

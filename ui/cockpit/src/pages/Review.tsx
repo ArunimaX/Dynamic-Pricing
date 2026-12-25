@@ -47,7 +47,31 @@ export function Review({ tabHint, selectedId }: { tabHint: Tab; selectedId: stri
   }
 
   return (
-    <div className="split">
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div
+        role="note"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          padding: "10px 14px",
+          borderRadius: 12,
+          border: "1px solid #c7d0ff",
+          background: "#f2f4ff",
+          fontSize: 13,
+          color: "#536075",
+        }}
+      >
+        <span>
+          <strong style={{ color: "#293d9e" }}>Legacy Competitive workflow</strong> · Single-agent price-gap decisions (<code>recs.recommendation</code>) — distinct from unified multi-agent Commercial decisions.
+        </span>
+        <a href="#/decisions" style={{ color: "#293d9e", fontWeight: 600, textDecoration: "none" }}>
+          Go to unified Decisions →
+        </a>
+      </div>
+      <div className="split">
       <aside className="list-col">
         <div className="list-head">
           <h2>{tab === "review" ? "Needs your decision" : "Already decided"}</h2>
@@ -85,24 +109,40 @@ export function Review({ tabHint, selectedId }: { tabHint: Tab; selectedId: stri
           : list.data && <div className="empty"><div className="big">Pick an item on the left</div>Its details will appear here.</div>}
       </main>
     </div>
+    </div>
   );
 }
 
 function ItemCard({ r, selected, delay }: { r: RecSummary; selected: boolean; delay: number }) {
+  const title = r.scope.name || r.scope.sku || r.id.slice(0, 8);
+  const hasGap = r.gap_pct !== null && r.gap_pct !== undefined;
+  const hasDays = r.persistent_days !== null && r.persistent_days !== undefined;
+  const rivalLabel = Competitor(r.scope.competitor_id);
   return (
     <a href={`#/rec/${r.id}`} className={`card-item ${selected ? "selected" : ""}`} style={{ animationDelay: `${delay}ms` }}
        aria-current={selected ? "true" : undefined}>
       <div className="row">
-        <span className="name">{r.scope.name}</span>
+        <span className="name">{title}</span>
         {(r.status !== "PENDING" || r.is_expired) && (
           <StatusTag status={r.is_expired ? "EXPIRED" : r.status} />
         )}
       </div>
-      <div className="why">Our unit price <b>+{pct(r.gap_pct)}</b> above {Competitor(r.scope.competitor_id)} · {r.persistent_days}d run</div>
+      <div className="why">
+        {hasGap
+          ? <>Our unit price <b>+{pct(r.gap_pct)}</b> above {rivalLabel}</>
+          : <>Price gap unavailable</>}
+        {hasDays ? <> · {r.persistent_days}d run</> : null}
+      </div>
       <div className="sugg">
         <span className={`tag ${r.recommended_option === "HOLD" ? "soft" : "fill"}`}>{optionLabel(r.recommended_option)}</span>
         <span className="muted num">
-          {r.recommended_option === "HOLD" ? price(r.current_price) : <>{price(r.current_price)} → {price(r.new_price)}</>}
+          {r.recommended_option === "HOLD"
+            ? (r.current_price != null ? price(r.current_price) : "Price unavailable")
+            : r.current_price != null && r.new_price != null
+              ? <>{price(r.current_price)} → {price(r.new_price)}</>
+              : r.new_price != null
+                ? <>→ {price(r.new_price)}</>
+                : "Price unavailable"}
         </span>
         {r.depends_on_unvalidated_assumption && (
           <span className="tag estimate" title="Depends on an unvalidated assumption">Assumption</span>

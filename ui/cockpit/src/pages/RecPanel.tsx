@@ -22,9 +22,9 @@ export function RecPanel({ id, productsBySku, onDecided }: {
     <div className="panel">
       <div className="panel-head">
         <div>
-          <h1>{r.scope.name}</h1>
+          <h1>{r.scope.name || r.scope.sku || r.id.slice(0, 8)}</h1>
           <div className="muted small">
-            {r.scope.category.replace("_", " ")} · {r.scope.sku}
+            {(r.scope.category ?? "category unavailable").replace("_", " ")} · {r.scope.sku}
             {r.scope.is_kvi && <> · <span className="tag soft" title="Shoppers remember the price of this item, so they compare it more">Price-sensitive item</span></>}
             {isLegacy && <> · <span className="tag soft" title="Created before Phase 1E schema additions">Legacy record (v1.0)</span></>}
           </div>
@@ -86,7 +86,8 @@ function marginOf(r: RecDetail, option: string): Impact | undefined {
 function Suggestion({ r }: { r: RecDetail }) {
   const p = r.proposal;
   const score = Number(r.confidence);
-  const others = p.options.filter((o) => o.name !== p.recommended_option);
+  const options = Array.isArray(p.options) ? p.options : [];
+  const others = options.filter((o) => o.name !== p.recommended_option);
   const because = p.recommended_option === "HOLD"
     ? others.some((o) => o.passes_guardrails)
       ? "Cutting the price is expected to earn less profit than keeping it under the conditional model."
@@ -121,7 +122,8 @@ function WhatsHappening({ r, unit }: { r: RecDetail; unit?: string }) {
   const p = r.proposal;
   // Read threshold and dated history from typed fields ONLY — never parse prose.
   const threshold = p.gap_threshold_pct !== undefined ? Number(p.gap_threshold_pct) : NaN;
-  const typedHistory = p.gap_history ?? null;
+  const typedHistory = Array.isArray(p.gap_history) ? p.gap_history : null;
+  const legacyHistory = Array.isArray(p.gap_history_pct) ? p.gap_history_pct : [];
   const barItems = typedHistory
     ? typedHistory.map((pt) => ({
         label: pt.date,
@@ -129,7 +131,7 @@ function WhatsHappening({ r, unit }: { r: RecDetail; unit?: string }) {
         atOrAbove: pt.at_or_above_threshold === true,
         status: pt.status,
       }))
-    : p.gap_history_pct.map((g, i) => ({
+    : legacyHistory.map((g, i) => ({
         label: `Day ${i + 1}`,
         gap: g !== null ? Number(g) : null,
         atOrAbove: Number.isFinite(threshold) && g !== null ? Number(g) >= threshold : false,
@@ -137,7 +139,7 @@ function WhatsHappening({ r, unit }: { r: RecDetail; unit?: string }) {
       }));
   const numericGaps = barItems.map((b) => b.gap).filter((g): g is number => g !== null && Number.isFinite(g));
   const top = Math.max(...numericGaps, Number.isFinite(threshold) ? threshold : 0, 1);
-  const samePack = Number(p.our_pack) === Number(p.competitor_pack);
+  const samePack = p.our_pack != null && p.competitor_pack != null && Number(p.our_pack) === Number(p.competitor_pack);
   const rivalDiscount = p.competitor_discount_pct !== undefined ? Number(p.competitor_discount_pct) : null;
   const directionTooltip = rivalDiscount !== null
     ? `Our unit price is ${pct(p.gap_pct)} above ${competitor(r.scope.competitor_id)}; rival is ${pct(rivalDiscount)} below our unit price.`
@@ -149,53 +151,63 @@ function WhatsHappening({ r, unit }: { r: RecDetail; unit?: string }) {
         <div className="price-tile">
           <div className="muted small">Our price</div>
           <div className="big num">{price(p.current_price)}</div>
-          <div className="muted small">for {packSize(p.our_pack, unit)}</div>
+          <div className="muted small">{p.our_pack != null ? `for ${packSize(p.our_pack, unit)}` : "Pack size unavailable"}</div>
         </div>
         <div className="vs" title={directionTooltip}>
-          <div className="gap num">{Number(p.gap_pct) > 0 ? "+" : ""}{pct(p.gap_pct)}</div>
+          <div className="gap num">{p.gap_pct != null && Number(p.gap_pct) > 0 ? "+" : ""}{pct(p.gap_pct)}</div>
           <div className="tiny muted">
-            our unit price above<br />{competitor(r.scope.competitor_id)}
+            {p.gap_pct != null ? <>our unit price above<br />{competitor(r.scope.competitor_id)}</> : "Price gap unavailable"}
             {rivalDiscount !== null && <><br />(rival {pct(rivalDiscount)} below us)</>}
-            {!samePack && <><br />unit-normalised</>}
+            {p.our_pack != null && p.competitor_pack != null && !samePack && <><br />unit-normalised</>}
           </div>
         </div>
         <div className="price-tile them">
           <div className="muted small">{Competitor(r.scope.competitor_id)}</div>
           <div className="big num">{price(p.competitor_price)}</div>
-          <div className="muted small">for {packSize(p.competitor_pack, unit)}</div>
+          <div className="muted small">{p.competitor_pack != null ? `for ${packSize(p.competitor_pack, unit)}` : "Pack size unavailable"}</div>
         </div>
       </div>
 
       <div style={{ marginTop: 18 }} className="small">
-        Our unit price has met or exceeded{" "}
-        {Number.isFinite(threshold) ? `${threshold}%` : "the policy threshold (legacy record)"}{" "}
-        above {competitor(r.scope.competitor_id)} for{" "}
-        <b>{p.persistent_days} consecutive days</b>
-        {p.days_at_or_above_threshold !== undefined && (
-          <> ({p.days_at_or_above_threshold} of {barItems.length} days in window)</>
-        )}.
-      </div>
-      <div className="days" role="img" aria-label="Our unit price premium above rival by calendar date">
-        {barItems.map((b, i) => {
-          const isMissing = b.gap === null;
-          const height = isMissing ? 6 : Math.max(2, (Math.max(b.gap ?? 0, 0) / top) * 100);
-          const title = isMissing
-            ? `${b.label}: missing observation (${b.status})`
-            : `${b.label}: our unit price ${pct(b.gap!)} above rival`;
-          return (
-            <div key={b.label} className={`d ${b.atOrAbove ? "over" : ""} ${isMissing ? "missing" : ""}`}
-                 style={{ height: `${height}%`, animationDelay: `${i * 30}ms`, opacity: isMissing ? 0.25 : 1 }}
-                 title={title} />
-          );
-        })}
-        {Number.isFinite(threshold) && (
-          <div className="line" style={{ bottom: `${(threshold / top) * 100}%` }}><span>{threshold}% threshold</span></div>
+        {p.persistent_days != null ? (
+          <>
+            Our unit price has met or exceeded{" "}
+            {Number.isFinite(threshold) ? `${threshold}%` : "the policy threshold (legacy record)"}{" "}
+            above {competitor(r.scope.competitor_id)} for{" "}
+            <b>{p.persistent_days} consecutive days</b>
+            {p.days_at_or_above_threshold !== undefined && (
+              <> ({p.days_at_or_above_threshold} of {barItems.length} days in window)</>
+            )}.
+          </>
+        ) : (
+          <span className="muted">Persistence duration and daily gap history are unavailable for this record.</span>
         )}
       </div>
-      <div className="days-axis">
-        <span>{barItems[0]?.label ?? ""}</span>
-        <span>{barItems[barItems.length - 1]?.label ?? "Today"}</span>
-      </div>
+      {barItems.length > 0 && (
+        <>
+          <div className="days" role="img" aria-label="Our unit price premium above rival by calendar date">
+            {barItems.map((b, i) => {
+              const isMissing = b.gap === null;
+              const height = isMissing ? 6 : Math.max(2, (Math.max(b.gap ?? 0, 0) / top) * 100);
+              const title = isMissing
+                ? `${b.label}: missing observation (${b.status})`
+                : `${b.label}: our unit price ${pct(b.gap!)} above rival`;
+              return (
+                <div key={b.label} className={`d ${b.atOrAbove ? "over" : ""} ${isMissing ? "missing" : ""}`}
+                     style={{ height: `${height}%`, animationDelay: `${i * 30}ms`, opacity: isMissing ? 0.25 : 1 }}
+                     title={title} />
+              );
+            })}
+            {Number.isFinite(threshold) && (
+              <div className="line" style={{ bottom: `${(threshold / top) * 100}%` }}><span>{threshold}% threshold</span></div>
+            )}
+          </div>
+          <div className="days-axis">
+            <span>{barItems[0]?.label ?? ""}</span>
+            <span>{barItems[barItems.length - 1]?.label ?? "Today"}</span>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -227,19 +239,28 @@ function HaloBreakdown({ r }: { r: RecDetail }) {
 function Options({ r }: { r: RecDetail }) {
   const ready = useMounted();
   const p = r.proposal;
-  const rows = p.options.map((o) => ({ o, m: marginOf(r, o.name)! })).filter((x) => x.m);
+  const safeOptions = Array.isArray(p.options) ? p.options : [];
+  const safeChecks = Array.isArray(r.constraints_checked) ? r.constraints_checked : [];
+  const rows = safeOptions.map((o) => ({ o, m: marginOf(r, o.name)! })).filter((x) => x.m);
   const max = Math.max(...rows.map((x) => Number(x.m.p90 ?? x.m.p50)), 1);
   const w = (v: string | null, fallback: string) => `${(Number(v ?? fallback) / max) * 100}%`;
   return (
     <section className="box">
       <div className="box-head">
-        <h2>Conditional model scenarios over the next {horizonWords(p.horizon_days)}</h2>
+        <h2>
+          {p.horizon_days != null
+            ? `Conditional model scenarios over the next ${horizonWords(p.horizon_days)}`
+            : "Conditional model scenarios"}
+        </h2>
         <EstimateTag />
       </div>
-      <div className={`opts ${ready ? "ready" : ""}`}>
-        {rows.map(({ o, m }, i) => {
-          const chosen = o.name === p.recommended_option;
-          const failed = r.constraints_checked.filter((c) => c.rule_id.startsWith(`${o.name}:`) && !c.passed);
+      {rows.length === 0 ? (
+        <p className="muted small">No scenario options or margin projections are available for this record.</p>
+      ) : (
+        <div className={`opts ${ready ? "ready" : ""}`}>
+          {rows.map(({ o, m }, i) => {
+            const chosen = o.name === p.recommended_option;
+            const failed = safeChecks.filter((c) => typeof c?.rule_id === "string" && c.rule_id.startsWith(`${o.name}:`) && !c.passed);
           return (
             <div key={o.name} className={`opt ${chosen ? "chosen" : ""} ${o.passes_guardrails ? "" : "blocked"}`}
                  style={{ animationDelay: `${i * 80}ms` }}>
@@ -268,8 +289,9 @@ function Options({ r }: { r: RecDetail }) {
               </div>
             </div>
           );
-        })}
-      </div>
+          })}
+        </div>
+      )}
       <div className="explain">
         <span className="legend"><i className="l-bar" /> P50 conditional scenario</span>
         <span className="legend"><i className="l-range" /> P10–P90 conditional model scenarios</span>
@@ -281,7 +303,11 @@ function Options({ r }: { r: RecDetail }) {
 
 function Details({ r }: { r: RecDetail }) {
   const p = r.proposal;
-  const chosenRules = r.constraints_checked.filter((c) => c.rule_id.startsWith(`${p.recommended_option}:`));
+  const safeOptions = Array.isArray(p.options) ? p.options : [];
+  const safeChecks = Array.isArray(r.constraints_checked) ? r.constraints_checked : [];
+  const safeEvidence = Array.isArray(r.evidence) ? r.evidence : [];
+  const safeModels = Array.isArray(r.model_versions) ? r.model_versions : [];
+  const chosenRules = safeChecks.filter((c) => typeof c?.rule_id === "string" && c.rule_id.startsWith(`${p.recommended_option}:`));
   const metric = (o: string, m: Impact["metric"]) => r.impacts.find((i) => i.option_name === o && i.metric === m);
   return (
     <>
@@ -289,6 +315,9 @@ function Details({ r }: { r: RecDetail }) {
         <summary>Pricing rules this suggestion follows</summary>
         <div>
           <ul className="rules">
+            {!Array.isArray(r.constraints_checked) && (
+              <li className="muted small">Constraint checks are missing or malformed on this record.</li>
+            )}
             {chosenRules.map((c) => (
               <li key={c.rule_id}><span className="ok">{c.passed ? "✓" : "✕"}</span>{ruleSentence(c.rule_id, c.detail, c.passed)}</li>
             ))}
@@ -299,22 +328,26 @@ function Details({ r }: { r: RecDetail }) {
       <details className="more">
         <summary>All conditional model scenarios (P10 / P50 / P90)</summary>
         <div>
-          <table className="t">
-            <thead><tr><th>Option</th><th className="r">Units sold</th><th className="r">Sales</th><th className="r">Gross margin</th></tr></thead>
-            <tbody>
-              {p.options.map((o) => {
-                const u = metric(o.name, "units"), s = metric(o.name, "revenue"), g = metric(o.name, "gross_margin");
-                const span = (i: Impact | undefined, f: (v: string) => string) =>
-                  i ? `${f(i.p10 ?? i.p50)} / ${f(i.p50)} / ${f(i.p90 ?? i.p50)}` : "–";
-                return (
-                  <tr key={o.name}>
-                    <td>{optionLabel(o.name)} <span className="muted">({price(o.new_price)}, {pct(o.margin_pct)} margin)</span></td>
-                    <td className="r">{span(u, count)}</td><td className="r">{span(s, money)}</td><td className="r">{span(g, money)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          {safeOptions.length === 0 ? (
+            <p className="muted small">No scenario options are available for this record.</p>
+          ) : (
+            <table className="t">
+              <thead><tr><th>Option</th><th className="r">Units sold</th><th className="r">Sales</th><th className="r">Gross margin</th></tr></thead>
+              <tbody>
+                {safeOptions.map((o) => {
+                  const u = metric(o.name, "units"), s = metric(o.name, "revenue"), g = metric(o.name, "gross_margin");
+                  const span = (i: Impact | undefined, f: (v: string) => string) =>
+                    i ? `${f(i.p10 ?? i.p50)} / ${f(i.p50)} / ${f(i.p90 ?? i.p50)}` : "–";
+                  return (
+                    <tr key={o.name}>
+                      <td>{optionLabel(o.name)} <span className="muted">({price(o.new_price)}, {pct(o.margin_pct)} margin)</span></td>
+                      <td className="r">{span(u, count)}</td><td className="r">{span(s, money)}</td><td className="r">{span(g, money)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
           <p className="tiny muted">P10 / P50 / P90 = conditional model scenarios from seeded simulation. Our cost per item: {price(p.unit_cost)}.</p>
         </div>
       </details>
@@ -322,10 +355,13 @@ function Details({ r }: { r: RecDetail }) {
         <summary>Where the numbers come from</summary>
         <div>
           <ul className="evidence">
-            {r.evidence.map((e, i) => <li key={i}><code>{e.ref}</code>{e.note && <span className="muted small"> · {e.note}</span>}</li>)}
+            {!Array.isArray(r.evidence) && (
+              <li className="muted small">Evidence list is missing or malformed on this record.</li>
+            )}
+            {safeEvidence.map((e, i) => <li key={i}><code>{e.ref}</code>{e.note && <span className="muted small"> · {e.note}</span>}</li>)}
           </ul>
           <p className="tiny muted">
-            Calculated by {r.model_versions.join(", ")} · data snapshot {r.data_snapshot_id}
+            Calculated by {safeModels.length > 0 ? safeModels.join(", ") : "unavailable (malformed or missing model_versions)"} · data snapshot {r.data_snapshot_id}
             {p.seed !== undefined ? ` · seed ${p.seed}` : ""}
             {p.policy_sha256 ? ` · policy sha256 ${p.policy_sha256.slice(0, 12)}` : ""}
           </p>
