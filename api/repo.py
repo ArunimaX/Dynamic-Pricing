@@ -212,8 +212,10 @@ def evaluate_approvability(
 ) -> dict[str, Any]:
     """Server-side guard checking completeness, constraints, invalidation, conflicts,
     live competitor/sales/price/cost/product freshness, policy snapshot, and overlap."""
-    proposal = detail.get("proposal") or {}
-    scope = detail.get("scope") or {}
+    raw_proposal = detail.get("proposal")
+    proposal = raw_proposal if isinstance(raw_proposal, dict) else {}
+    raw_scope = detail.get("scope")
+    scope = raw_scope if isinstance(raw_scope, dict) else {}
     raw_sku = scope.get("sku")
     sku = raw_sku.strip() if isinstance(raw_sku, str) else ""
     raw_comp_id = scope.get("competitor_id")
@@ -223,9 +225,10 @@ def evaluate_approvability(
     scope_key = str(detail.get("scope_key") or "").strip()
     rec_id = UUID(str(detail["id"]))
     rec_opt = proposal.get("recommended_option")
-    options = proposal.get("options") or []
-    checks = detail.get("constraints_checked") or []
-    evidence = detail.get("evidence") or []
+    raw_options = proposal.get("options")
+    raw_checks = detail.get("constraints_checked")
+    raw_evidence = detail.get("evidence")
+    raw_model_versions = detail.get("model_versions")
     as_of_raw = detail.get("as_of_date")
     as_of = None
     if as_of_raw:
@@ -243,6 +246,37 @@ def evaluate_approvability(
         if code not in reason_codes:
             reason_codes.append(code)
         (stale_reasons if stale else blocked_reasons).append(msg)
+
+    # 0. Strict JSONB container validation (fail closed instead of crashing with AttributeError)
+    if raw_options is None:
+        options: list[dict[str, Any]] = []
+    elif isinstance(raw_options, list) and all(isinstance(o, dict) for o in raw_options):
+        options = raw_options
+    else:
+        _add("MALFORMED_OPTIONS", "proposal.options must be a list of option objects")
+        options = [o for o in raw_options if isinstance(o, dict)] if isinstance(raw_options, list) else []
+
+    if raw_checks is None:
+        checks: list[dict[str, Any]] = []
+    elif isinstance(raw_checks, list) and all(isinstance(c, dict) for c in raw_checks):
+        checks = raw_checks
+    else:
+        _add("MALFORMED_CONSTRAINT_CHECKS", "constraints_checked must be a list of constraint objects")
+        checks = [c for c in raw_checks if isinstance(c, dict)] if isinstance(raw_checks, list) else []
+
+    if raw_evidence is None:
+        evidence: list[dict[str, Any]] = []
+    elif isinstance(raw_evidence, list) and all(isinstance(e, dict) for e in raw_evidence):
+        evidence = raw_evidence
+    else:
+        _add("MALFORMED_EVIDENCE", "evidence must be a list of evidence objects")
+        evidence = [e for e in raw_evidence if isinstance(e, dict)] if isinstance(raw_evidence, list) else []
+
+    if raw_model_versions is not None and (
+        not isinstance(raw_model_versions, list)
+        or not all(isinstance(m, str) and m.strip() for m in raw_model_versions)
+    ):
+        _add("MALFORMED_MODEL_VERSIONS", "model_versions must be a list of non-empty strings")
 
     # 1. Agent-recorded durable stale-evidence invalidation
     if detail.get("invalidated_at") or detail.get("invalidation_reason"):
