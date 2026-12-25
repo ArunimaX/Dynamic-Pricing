@@ -3,10 +3,12 @@ import {
   api,
   ApiError,
   REASON_GUIDANCE,
+  type AgentContribution,
   type CommercialAlternative,
   type CommercialEvidence,
   type CommercialRecommendation,
   type CommercialSensitivity,
+  type CommoditySecondarySourceRecord,
   type DataClassification,
   type PrincipalInfo,
 } from "../api";
@@ -51,11 +53,6 @@ function snapString(snap: Record<string, unknown>, key: string): string | null {
   const v = snap[key];
   if (v === null || v === undefined || v === "") return null;
   return typeof v === "string" ? v : String(v);
-}
-
-function snapNumber(snap: Record<string, unknown>, key: string): number | null {
-  const v = snap[key];
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 function snapStringArray(snap: Record<string, unknown>, key: string): string[] {
@@ -503,10 +500,6 @@ function UnifiedCommercialDetail({
   const alts: CommercialAlternative[] = alternatives.data?.alternatives ?? r.alternatives ?? [];
   const snap: Record<string, unknown> = ev?.evidence_snapshot ?? r.evidence_snapshot ?? {};
 
-  const compRef = ev?.competitive_ref_id ?? r.competitive_ref_id;
-  const invRef = ev?.inventory_ref_id ?? r.inventory_ref_id;
-  const commRef = ev?.commodity_ref_id ?? r.commodity_ref_id;
-
   const evidenceIssues = snapStringArray(snap, "evidence_issues");
   const fallbackStores = snapStringArray(snap, "forecast_fallback_stores");
   const requiresRiskAck =
@@ -615,55 +608,12 @@ function UnifiedCommercialDetail({
         </div>
       </div>
 
-      {/* 2–4. Upstream agent contributions (strictly from Commercial API & evidence_snapshot) */}
-      <div className="grid grid-cols-1 gap-[14px] xl:grid-cols-3">
-        {/* Competitive Agent contribution */}
-        <AgentContributionCard
-          name="Competitive Agent"
-          linked={Boolean(compRef)}
-          refId={compRef}
-          refLabel="competitive_ref_id"
-          refHref={compRef ? `#/rec/${compRef}` : undefined}
-          fields={[
-            ["Current price", formatDecimal(snapString(snap, "current_price"))],
-            ["Match price", formatDecimal(snapString(snap, "match_price"))],
-            ["Hold demand", snapNumber(snap, "hold_demand") !== null ? String(snapNumber(snap, "hold_demand")) : "–"],
-            ["Match demand", snapNumber(snap, "match_demand") !== null ? String(snapNumber(snap, "match_demand")) : "–"],
-            ["Price response basis", snapString(snap, "price_response_basis") ?? "–"],
-          ]}
-          missingNote="Competitor ID, pack-normalized gap %, persistent run days, and competitive rationale are not embedded in the Commercial API response."
-        />
-
-        {/* Inventory Agent contribution */}
-        <AgentContributionCard
-          name="Inventory Agent"
-          linked={Boolean(invRef)}
-          refId={invRef}
-          refLabel="inventory_ref_id"
-          fields={[
-            ["Stock feasible", r.stock_feasible ? "Yes" : "No"],
-            ["Available inventory", snapNumber(snap, "available_inventory") !== null ? String(snapNumber(snap, "available_inventory")) : "–"],
-            ["Transfer qty", snapNumber(snap, "transfer_qty") !== null ? String(snapNumber(snap, "transfer_qty")) : "–"],
-            ["Transfer cost (low–high)", `${formatDecimal(snapString(snap, "transfer_cost_low"))} – ${formatDecimal(snapString(snap, "transfer_cost_high"))}`],
-            ["Demand basis", snapString(snap, "demand_basis") ?? "–"],
-            ["Forecast run", snapString(snap, "forecast_run_id") ? `${snapString(snap, "forecast_run_id")!.slice(0, 8)}…` : "–"],
-          ]}
-          missingNote="Inventory agent action label, risk classification, residual shortage, and explanation are not embedded in the Commercial API response."
-        />
-
-        {/* Commodity Agent contribution */}
-        <AgentContributionCard
-          name="Commodity Agent"
-          linked={Boolean(commRef)}
-          refId={commRef}
-          refLabel="commodity_ref_id (cost estimate)"
-          fields={[
-            ["Unit cost (current)", formatDecimal(snapString(snap, "unit_cost"))],
-            ["Projected unit cost", formatDecimal(snapString(snap, "projected_unit_cost"))],
-          ]}
-          missingNote="commodity_id, cost_change_pct, pass-through rate, earliest applicable date, and linked commodity recommendation ID are not embedded in the Commercial API response."
-        />
-      </div>
+      {/* 2–4. Upstream agent contributions (API-driven v2 & historical v1 provenance) */}
+      <MultiAgentProvenanceSection
+        schemaVersion={ev?.provenance_schema_version ?? r.provenance_schema_version ?? null}
+        contributions={ev?.agent_contributions ?? r.agent_contributions ?? null}
+        recommendationId={r.recommendation_id}
+      />
 
       {/* 7. Explanation & Decision action + Reason card (Figma 14:9 + 14:10) */}
       <div className="grid grid-cols-1 gap-[16px] xl:grid-cols-2">
@@ -827,61 +777,540 @@ function UnifiedCommercialDetail({
   );
 }
 
-function AgentContributionCard({
-  name,
-  linked,
-  refId,
-  refLabel,
-  refHref,
-  fields,
-  missingNote,
+const AGENT_DISPLAY_ORDER = ["competitive", "inventory", "commodity"] as const;
+
+const AGENT_DISPLAY_NAMES: Record<string, string> = {
+  competitive: "Competitive Agent",
+  inventory: "Inventory Agent",
+  commodity: "Commodity Agent",
+};
+
+const DECIMAL_FINDING_KEYS = new Set([
+  "current_price",
+  "competitor_price",
+  "proposed_price",
+  "commercial_current_price",
+  "commercial_match_price",
+  "baseline_unit_cost",
+  "previous_unit_cost",
+  "projected_unit_cost",
+  "effective_saving_per_unit",
+  "transfer_cost_low",
+  "transfer_cost_high",
+]);
+
+function formatEnumLabel(value: string | null | undefined): string {
+  if (!value) return "–";
+  const lower = value.toLowerCase().replace(/_/g, " ");
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function formatFindingLabel(key: string): string {
+  return key
+    .replace(/_/g, " ")
+    .replace(/\bqty\b/gi, "qty")
+    .replace(/\bpct\b/gi, "%")
+    .replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function formatFindingValue(key: string, raw: unknown): string {
+  if (raw === null || raw === undefined || raw === "") return "–";
+  if (typeof raw === "boolean") return raw ? "Yes" : "No";
+  if (typeof raw === "number") return Number.isFinite(raw) ? String(raw) : "–";
+  if (typeof raw === "string") {
+    if (DECIMAL_FINDING_KEYS.has(key)) return formatDecimal(raw);
+    if (key.endsWith("_at") && raw.includes("T")) {
+      return raw.slice(0, 19).replace("T", " ") + " UTC";
+    }
+    if (key.endsWith("_id") && raw.length > 20 && raw.includes("-")) {
+      return `${raw.slice(0, 8)}…`;
+    }
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    return raw.length === 0 ? "none" : raw.map((x) => String(x)).join(", ");
+  }
+  return String(raw);
+}
+
+function dimensionBadgeClass(kind: "link" | "availability" | "consumption" | "influence", value: string): string {
+  const v = value.toUpperCase();
+  if (kind === "link") {
+    return v === "LINKED" ? "bg-[#e7f5ef] text-[#18766f]" : "bg-[#edf1f6] text-[#536075]";
+  }
+  if (kind === "availability") {
+    if (v === "AVAILABLE") return "bg-[#e7f5ef] text-[#18766f]";
+    if (v === "STALE" || v === "UNKNOWN") return "bg-[#fff2da] text-[#805118]";
+    if (v === "MALFORMED" || v === "MISSING") return "bg-[#fdf2f4] text-[#a13447]";
+    return "bg-[#edf1f6] text-[#536075]";
+  }
+  if (kind === "consumption") {
+    return v === "CONSUMED" ? "bg-[#e9edff] text-[#293d9e]" : "bg-[#edf1f6] text-[#536075]";
+  }
+  // influence
+  if (v === "INFLUENTIAL") return "bg-[#e9edff] text-[#293d9e]";
+  if (v === "INDETERMINATE") return "bg-[#fff2da] text-[#805118]";
+  return "bg-[#edf1f6] text-[#536075]";
+}
+
+function formatEvidenceRefSummary(item: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const key of ["kind", "source", "ref", "quote_id", "location_id", "qty", "eta_date"]) {
+    const val = item[key];
+    if (val !== null && val !== undefined && val !== "") {
+      parts.push(`${key}: ${String(val)}`);
+    }
+  }
+  if (parts.length > 0) return parts.join(" · ");
+  try {
+    return JSON.stringify(item);
+  } catch {
+    return "Unreadable evidence item";
+  }
+}
+
+function MultiAgentProvenanceSection({
+  schemaVersion,
+  contributions,
+  recommendationId,
 }: {
-  name: string;
-  linked: boolean;
-  refId: string | null;
-  refLabel: string;
-  refHref?: string;
-  fields: [string, string][];
-  missingNote: string;
+  schemaVersion: string | null;
+  contributions: AgentContribution[] | null;
+  recommendationId: string;
 }) {
+  const list = Array.isArray(contributions) ? contributions : [];
+  const byAgent = new Map<string, AgentContribution>();
+  const unexpectedAgents: string[] = [];
+  const diagnosticsSet = new Set<string>();
+
+  for (const item of list) {
+    if (!item || typeof item !== "object" || typeof item.agent !== "string") {
+      diagnosticsSet.add("Received a malformed contribution entry from the API.");
+      continue;
+    }
+    if ((AGENT_DISPLAY_ORDER as readonly string[]).includes(item.agent)) {
+      if (!byAgent.has(item.agent)) {
+        byAgent.set(item.agent, item);
+      } else {
+        diagnosticsSet.add(`Duplicate contribution entry received for ${item.agent}.`);
+      }
+    } else {
+      unexpectedAgents.push(item.agent);
+      diagnosticsSet.add(`Unknown agent contribution received: ${item.agent}.`);
+    }
+    const entryDiags = item.decision_usage?.provenance_diagnostics;
+    if (Array.isArray(entryDiags)) {
+      for (const d of entryDiags) {
+        if (typeof d === "string" && d.trim()) diagnosticsSet.add(d);
+      }
+    }
+  }
+
+  const diagnostics = Array.from(diagnosticsSet);
+  const isV1 = schemaVersion !== null && schemaVersion.startsWith("1.");
+  const versionLabel =
+    schemaVersion === "2.0"
+      ? "Provenance v2.0"
+      : isV1
+        ? `Provenance v${schemaVersion} (historical)`
+        : schemaVersion
+          ? `Provenance v${schemaVersion}`
+          : "Provenance unavailable";
+
   return (
-    <div className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-[#e2e7f0] bg-white px-[16px] py-[14px]">
-      <div className="flex items-center justify-between gap-[8px]">
-        <h3 className="text-[14px] font-semibold text-[#171e31]">{name}</h3>
-        <span
-          className={`inline-flex rounded-full px-[8px] py-[2px] text-[10px] font-semibold ${
-            linked ? "bg-[#e7f5ef] text-[#18766f]" : "bg-[#edf1f6] text-[#536075]"
-          }`}
-        >
-          {linked ? "Linked" : "Not linked"}
+    <div className="flex flex-col gap-[12px]" data-recommendation-id={recommendationId}>
+      <div className="flex flex-wrap items-center justify-between gap-[8px]">
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <h3 className="text-[15px] font-semibold leading-[22px] text-[#171e31]">
+            Upstream Agent Contributions
+          </h3>
+          <span
+            className={`inline-flex items-center rounded-full px-[9px] py-[2px] text-[11px] font-semibold leading-[16px] ${
+              schemaVersion === "2.0"
+                ? "bg-[#e9edff] text-[#293d9e]"
+                : isV1
+                  ? "bg-[#fff2da] text-[#805118]"
+                  : "bg-[#edf1f6] text-[#536075]"
+            }`}
+          >
+            {versionLabel}
+          </span>
+        </div>
+        <span className="text-[11px] text-[#68748a]">
+          Read strictly from persisted Commercial snapshot (no live upstream lookups)
         </span>
       </div>
 
-      <p className="break-all font-mono text-[10px] leading-[15px] text-[#68748a]">
-        {refLabel}:{" "}
-        {refId ? (
-          refHref ? (
-            <a href={refHref} className="text-[#293d9e] hover:underline">{refId}</a>
-          ) : (
-            refId
-          )
-        ) : (
-          "none"
-        )}
-      </p>
+      {isV1 && (
+        <div className="rounded-[8px] border border-solid border-[#f2d39c] bg-[#fff2da] px-[12px] py-[8px] text-[12px] leading-[17px] text-[#805118]">
+          Historical v{schemaVersion} snapshot: upstream source metadata was not captured at decision creation time. Linked sources without preserved metadata are marked <strong>Not snapshotted</strong>.
+        </div>
+      )}
 
-      <dl className="flex flex-col gap-[4px] text-[12px]">
-        {fields.map(([k, v]) => (
-          <div key={k} className="flex items-baseline justify-between gap-[8px]">
-            <dt className="text-[#536075]">{k}</dt>
-            <dd className="m-0 text-right font-medium tabular-nums text-[#171e31]">{v}</dd>
+      {diagnostics.length > 0 && (
+        <div
+          className="rounded-[8px] border border-solid border-[#ebcdd3] bg-[#fdf2f4] px-[12px] py-[9px] text-[12px] leading-[18px] text-[#a13447]"
+          role="alert"
+        >
+          <strong>Provenance integrity diagnostic{diagnostics.length > 1 ? "s" : ""}:</strong>
+          <ul className="mt-[4px] list-disc pl-[18px]">
+            {diagnostics.map((d, i) => (
+              <li key={i}>{d}</li>
+            ))}
+          </ul>
+          {unexpectedAgents.length > 0 && (
+            <p className="mt-[4px] text-[11px]">
+              Unexpected agent key(s): {unexpectedAgents.join(", ")}.
+            </p>
+          )}
+        </div>
+      )}
+
+      {list.length === 0 ? (
+        <div className="rounded-[12px] border border-dashed border-[#d5dceb] bg-[#f7f9fc] px-[16px] py-[14px] text-[12px] leading-[18px] text-[#536075]">
+          No structured <code>agent_contributions</code> payload was returned by the API for this recommendation.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-[14px] xl:grid-cols-3">
+          {AGENT_DISPLAY_ORDER.map((agentKey) => {
+            const contrib = byAgent.get(agentKey);
+            if (!contrib) {
+              return (
+                <div
+                  key={agentKey}
+                  className="flex flex-col gap-[8px] rounded-[12px] border border-solid border-[#ebcdd3] bg-[#fdf2f4]/60 px-[16px] py-[14px]"
+                >
+                  <div className="flex items-center justify-between gap-[8px]">
+                    <h4 className="text-[14px] font-semibold text-[#171e31]">
+                      {AGENT_DISPLAY_NAMES[agentKey]}
+                    </h4>
+                    <span className="inline-flex rounded-full bg-[#fdf2f4] px-[8px] py-[2px] text-[10px] font-semibold text-[#a13447]">
+                      Missing entry
+                    </span>
+                  </div>
+                  <p className="text-[12px] leading-[17px] text-[#a13447]">
+                    No contribution entry was returned for this agent.
+                  </p>
+                </div>
+              );
+            }
+            return <AgentContributionCard key={agentKey} contrib={contrib} />;
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SecondaryCommodityRecordBox({ record }: { record: CommoditySecondarySourceRecord | null }) {
+  return (
+    <div className="flex flex-col gap-[6px] rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[10px] py-[9px]">
+      <div className="flex flex-wrap items-center justify-between gap-[6px]">
+        <span className="text-[11px] font-semibold text-[#171e31]">
+          Secondary record · commodity.recommendation
+        </span>
+        {record ? (
+          <div className="flex flex-wrap items-center gap-[4px]">
+            {record.source_availability && (
+              <span
+                className={`inline-flex rounded-full px-[6px] py-[1px] text-[10px] font-semibold ${dimensionBadgeClass(
+                  "availability",
+                  record.source_availability,
+                )}`}
+              >
+                {formatEnumLabel(record.source_availability)}
+              </span>
+            )}
+            <span
+              className={`inline-flex rounded-full px-[6px] py-[1px] text-[10px] font-semibold ${dimensionBadgeClass(
+                "consumption",
+                record.consumption_status ?? "NOT_CONSUMED",
+              )}`}
+            >
+              {formatEnumLabel(record.consumption_status ?? "NOT_CONSUMED")}
+            </span>
           </div>
-        ))}
+        ) : (
+          <span className="inline-flex rounded-full bg-[#edf1f6] px-[6px] py-[1px] text-[10px] font-semibold text-[#536075]">
+            Not linked
+          </span>
+        )}
+      </div>
+
+      {!record ? (
+        <p className="text-[11px] leading-[16px] text-[#68748a]">
+          No separate <code>commodity.recommendation</code> record is linked. Cost estimates are never displayed as Commodity recommendations.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-[4px] text-[11px] leading-[16px] text-[#536075]">
+          <div className="break-all font-mono text-[10px] text-[#4c5568]">
+            ID: {record.source_record_id ?? "–"}
+          </div>
+          <div className="flex flex-wrap gap-x-[10px] gap-y-[2px]">
+            {record.source_status && <span><strong className="text-[#171e31]">Status:</strong> {record.source_status}</span>}
+            {record.recommended_action && <span><strong className="text-[#171e31]">Action:</strong> {formatEnumLabel(record.recommended_action)}</span>}
+            {record.evidence_quality && <span><strong className="text-[#171e31]">Quality:</strong> {record.evidence_quality}</span>}
+            {record.source_observed_at && <span><strong className="text-[#171e31]">Observed:</strong> {record.source_observed_at}</span>}
+          </div>
+          {record.rationale && (
+            <p className="rounded-[6px] bg-white px-[8px] py-[5px] text-[#4c5568]">
+              {record.rationale}
+            </p>
+          )}
+          {record.note && <p className="text-[10px] text-[#68748a]">{record.note}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AgentContributionCard({ contrib }: { contrib: AgentContribution }) {
+  const name = AGENT_DISPLAY_NAMES[contrib.agent] ?? contrib.agent;
+  const isCompetitive = contrib.agent === "competitive";
+  const isCommodity = contrib.agent === "commodity";
+  const scopes = Array.isArray(contrib.influence_scope) ? contrib.influence_scope : [];
+  const findingsEntries = Object.entries(contrib.findings ?? {}).filter(
+    ([, val]) => val !== null && val !== undefined && val !== "",
+  );
+  const usage = contrib.decision_usage ?? {};
+  const consumedFields = Array.isArray(contrib.consumed_fields) ? contrib.consumed_fields : [];
+  const evidenceRefs = Array.isArray(contrib.evidence_refs) ? contrib.evidence_refs : [];
+  const missingFields = Array.isArray(contrib.missing_fields) ? contrib.missing_fields : [];
+  const malformedFields = Array.isArray(usage.malformed_fields) ? usage.malformed_fields : [];
+  const evalAlts = Array.isArray(usage.evaluated_alternatives) ? usage.evaluated_alternatives : [];
+  const triggeredCodes = Array.isArray(usage.triggered_reason_codes) ? usage.triggered_reason_codes : [];
+  const baselineMarginCodes = Array.isArray(usage.baseline_margin_floor_codes) ? usage.baseline_margin_floor_codes : [];
+  const fp = contrib.source_checksum_or_fingerprint;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-[10px] rounded-[12px] border border-solid border-[#e2e7f0] bg-white px-[16px] py-[14px]">
+      <div className="flex flex-wrap items-center justify-between gap-[6px]">
+        <h4 className="text-[14px] font-semibold text-[#171e31]">{name}</h4>
+        <span className="font-mono text-[10px] text-[#68748a]">{contrib.source_table}</span>
+      </div>
+
+      {/* Four independent provenance dimensions */}
+      <div className="grid grid-cols-2 gap-[6px]">
+        <DimensionCell label="Link status" value={contrib.link_status} kind="link" />
+        <DimensionCell label="Availability" value={contrib.source_availability} kind="availability" />
+        <DimensionCell label="Consumption" value={contrib.consumption_status} kind="consumption" />
+        <DimensionCell label="Influence" value={contrib.influence_status} kind="influence" />
+      </div>
+
+      {/* Influence scope */}
+      <div className="flex flex-col gap-[4px]">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.5px] text-[#68748a]">
+          Influence scope
+        </span>
+        <div className="flex flex-wrap gap-[4px]">
+          {scopes.length > 0 ? (
+            scopes.map((sc) => (
+              <span
+                key={sc}
+                className={`inline-flex rounded-full px-[7px] py-[2px] text-[10px] font-semibold ${
+                  sc === "SELECTED_ACTION"
+                    ? "bg-[#e9edff] text-[#293d9e]"
+                    : sc === "CONSTRAINTS" || sc === "ESCALATION"
+                      ? "bg-[#fff2da] text-[#805118]"
+                      : "bg-[#edf1f6] text-[#536075]"
+                }`}
+              >
+                {formatEnumLabel(sc)}
+              </span>
+            ))
+          ) : (
+            <span className="text-[11px] text-[#68748a]">Not scoped</span>
+          )}
+        </div>
+      </div>
+
+      {/* Source record metadata */}
+      <dl className="flex flex-col gap-[3px] rounded-[8px] border border-solid border-[#f1f4f9] bg-[#f9fafc] px-[10px] py-[8px] text-[11px]">
+        <div className="flex items-baseline justify-between gap-[8px]">
+          <dt className="shrink-0 text-[#68748a]">
+            {isCommodity ? "Cost estimate ID" : "Source ID"}
+          </dt>
+          <dd className="m-0 min-w-0 break-all text-right font-mono text-[10px] text-[#171e31]">
+            {contrib.source_record_id ? (
+              isCompetitive ? (
+                <a href={`#/rec/${contrib.source_record_id}`} className="text-[#293d9e] hover:underline">
+                  {contrib.source_record_id}
+                </a>
+              ) : (
+                contrib.source_record_id
+              )
+            ) : (
+              "none"
+            )}
+          </dd>
+        </div>
+        {contrib.source_status && (
+          <div className="flex items-baseline justify-between gap-[8px]">
+            <dt className="text-[#68748a]">Status at creation</dt>
+            <dd className="m-0 font-medium text-[#171e31]">{contrib.source_status}</dd>
+          </div>
+        )}
+        {contrib.source_observed_at && (
+          <div className="flex items-baseline justify-between gap-[8px]">
+            <dt className="text-[#68748a]">Observed</dt>
+            <dd className="m-0 tabular-nums text-[#171e31]">{contrib.source_observed_at}</dd>
+          </div>
+        )}
+        {fp && (
+          <div className="flex items-baseline justify-between gap-[8px]">
+            <dt className="text-[#68748a]">Checksum / FP</dt>
+            <dd className="m-0 font-mono text-[10px] text-[#4c5568]" title={fp}>
+              {fp.slice(0, 12)}…
+            </dd>
+          </div>
+        )}
       </dl>
 
-      <p className="mt-auto border-0 border-t border-solid border-[#f1f4f9] pt-[8px] text-[11px] leading-[16px] text-[#68748a]">
-        {missingNote}
-      </p>
+      {/* Actual findings */}
+      {findingsEntries.length > 0 && (
+        <div className="flex flex-col gap-[4px]">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.5px] text-[#68748a]">
+            Recorded findings
+          </span>
+          <dl className="flex flex-col gap-[3px] text-[12px]">
+            {findingsEntries.map(([k, v]) => (
+              <div key={k} className="flex items-baseline justify-between gap-[8px]">
+                <dt className="text-[#536075]">{formatFindingLabel(k)}</dt>
+                <dd
+                  className="m-0 max-w-[60%] truncate text-right font-medium tabular-nums text-[#171e31]"
+                  title={typeof v === "string" || typeof v === "number" ? String(v) : undefined}
+                >
+                  {formatFindingValue(k, v)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+
+      {/* Consumed fields */}
+      {consumedFields.length > 0 && (
+        <div className="flex flex-wrap items-center gap-[4px]">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.5px] text-[#68748a]">
+            Consumed:
+          </span>
+          {consumedFields.map((f) => (
+            <span
+              key={f}
+              className="rounded-[5px] bg-[#e9edff] px-[6px] py-[1px] font-mono text-[10px] text-[#293d9e]"
+            >
+              {f}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Decision usage */}
+      <div className="flex flex-col gap-[4px] border-0 border-t border-solid border-[#f1f4f9] pt-[8px] text-[11px] leading-[16px] text-[#536075]">
+        {usage.summary && <p className="text-[#4c5568]">{usage.summary}</p>}
+        <div className="flex flex-wrap gap-x-[10px] gap-y-[2px]">
+          <span>
+            <strong className="text-[#171e31]">Agent-triggered escalation:</strong>{" "}
+            {usage.agent_triggered_escalation ? "Yes" : "No"}
+          </span>
+          {typeof usage.fulfillment_delta_units === "number" && (
+            <span>
+              <strong className="text-[#171e31]">Fulfillment Δ:</strong>{" "}
+              {usage.fulfillment_delta_units > 0 ? `+${usage.fulfillment_delta_units}` : String(usage.fulfillment_delta_units)} units
+            </span>
+          )}
+          {typeof usage.unit_cost_delta === "string" && (
+            <span>
+              <strong className="text-[#171e31]">Unit cost Δ:</strong> {formatDecimal(usage.unit_cost_delta)}
+            </span>
+          )}
+        </div>
+        {evalAlts.length > 0 && (
+          <p>
+            <strong className="text-[#171e31]">Alternatives:</strong>{" "}
+            {evalAlts.map((a) => formatActionLabel(a)).join(", ")}
+          </p>
+        )}
+        {triggeredCodes.length > 0 && (
+          <p>
+            <strong className="text-[#171e31]">Reason codes:</strong>{" "}
+            <span className="font-mono text-[10px]">{triggeredCodes.join(", ")}</span>
+          </p>
+        )}
+        {baselineMarginCodes.length > 0 && (
+          <p className="text-[#68748a]">
+            <strong className="text-[#171e31]">Pre-existing baseline floor:</strong>{" "}
+            <span className="font-mono text-[10px]">{baselineMarginCodes.join(", ")}</span>
+          </p>
+        )}
+        {malformedFields.length > 0 && (
+          <p className="rounded-[6px] border border-solid border-[#ebcdd3] bg-[#fdf2f4] px-[8px] py-[4px] text-[#a13447]">
+            <strong>Malformed field(s):</strong> {malformedFields.join(", ")}
+          </p>
+        )}
+      </div>
+
+      {/* Original rationale */}
+      {contrib.rationale && (
+        <div className="rounded-[8px] bg-[#f7f9fc] px-[10px] py-[7px] text-[11px] leading-[16px] text-[#4c5568]">
+          <span className="mb-[2px] block text-[10px] font-semibold uppercase tracking-[0.5px] text-[#68748a]">
+            Original rationale
+          </span>
+          {contrib.rationale}
+        </div>
+      )}
+
+      {/* Evidence references */}
+      {evidenceRefs.length > 0 && (
+        <div className="flex flex-col gap-[3px]">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.5px] text-[#68748a]">
+            Evidence references ({evidenceRefs.length})
+          </span>
+          <ul className="m-0 list-disc pl-[16px] text-[10px] leading-[15px] text-[#536075]">
+            {evidenceRefs.slice(0, 5).map((item, idx) => (
+              <li key={idx} className="break-all font-mono">
+                {formatEvidenceRefSummary(item)}
+              </li>
+            ))}
+          </ul>
+          {evidenceRefs.length > 5 && (
+            <span className="text-[10px] text-[#68748a]">
+              +{evidenceRefs.length - 5} more in evidence snapshot
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Distinct Commodity secondary recommendation record */}
+      {isCommodity && <SecondaryCommodityRecordBox record={contrib.secondary_source_record} />}
+
+      {/* Missing fields */}
+      {missingFields.length > 0 && (
+        <p className="mt-auto border-0 border-t border-solid border-[#f1f4f9] pt-[8px] text-[11px] leading-[16px] text-[#68748a]">
+          <strong className="text-[#536075]">Missing fields:</strong> {missingFields.join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DimensionCell({
+  label,
+  value,
+  kind,
+}: {
+  label: string;
+  value: string;
+  kind: "link" | "availability" | "consumption" | "influence";
+}) {
+  return (
+    <div className="flex flex-col items-start gap-[2px] rounded-[6px] border border-solid border-[#f1f4f9] bg-[#f9fafc] px-[8px] py-[6px]">
+      <span className="text-[9px] font-semibold uppercase tracking-[0.4px] text-[#68748a]">
+        {label}
+      </span>
+      <span className={`inline-flex rounded-full px-[6px] py-[1px] text-[10px] font-semibold ${dimensionBadgeClass(kind, value)}`}>
+        {formatEnumLabel(value)}
+      </span>
     </div>
   );
 }

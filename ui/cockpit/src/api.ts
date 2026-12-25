@@ -573,6 +573,86 @@ export interface CommercialAlternative {
   reason_codes: string[];
 }
 
+export type ProvenanceLinkStatus = "LINKED" | "NOT_LINKED";
+
+export type ProvenanceSourceAvailability =
+  | "AVAILABLE"
+  | "NOT_SNAPSHOTTED"
+  | "NOT_APPLICABLE"
+  | "MISSING"
+  | "STALE"
+  | "MALFORMED"
+  | "UNKNOWN";
+
+export type ProvenanceConsumptionStatus = "CONSUMED" | "NOT_CONSUMED";
+
+export type ProvenanceInfluenceStatus =
+  | "INFLUENTIAL"
+  | "NO_MEASURABLE_DELTA"
+  | "INDETERMINATE"
+  | "NOT_ASSESSED";
+
+export type ProvenanceInfluenceScope =
+  | "EVALUATED_ALTERNATIVES"
+  | "SELECTED_ACTION"
+  | "CONSTRAINTS"
+  | "ESCALATION"
+  | "NONE";
+
+export interface CommoditySecondarySourceRecord {
+  source_record_id: string | null;
+  source_table: "commodity.recommendation" | string;
+  source_status: string | null;
+  source_availability?: ProvenanceSourceAvailability | string;
+  source_checksum_or_fingerprint: string | null;
+  source_observed_at: string | null;
+  commodity_id?: string | null;
+  recommended_action?: string | null;
+  risk_classification?: string | null;
+  evidence_quality?: string | null;
+  source_quote_ids?: string[];
+  rationale?: string | null;
+  consumption_status?: ProvenanceConsumptionStatus | string;
+  note?: string | null;
+}
+
+export interface AgentContributionDecisionUsage {
+  evaluated_alternatives?: string[];
+  selected_action?: string | null;
+  selected_from_agent_option?: boolean;
+  stock_feasible?: boolean | null;
+  fulfillment_delta_units?: number | null;
+  unit_cost_delta?: string | null;
+  agent_triggered_escalation?: boolean;
+  recommendation_escalation_required?: boolean;
+  triggered_reason_codes?: string[];
+  baseline_margin_floor_codes?: string[];
+  malformed_fields?: string[];
+  provenance_diagnostics?: string[];
+  summary?: string | null;
+}
+
+export interface AgentContribution {
+  agent: "competitive" | "inventory" | "commodity" | string;
+  source_record_id: string | null;
+  source_table: string;
+  source_status: string | null;
+  source_checksum_or_fingerprint: string | null;
+  source_observed_at: string | null;
+  secondary_source_record: CommoditySecondarySourceRecord | null;
+  link_status: ProvenanceLinkStatus | string;
+  source_availability: ProvenanceSourceAvailability | string;
+  consumption_status: ProvenanceConsumptionStatus | string;
+  influence_status: ProvenanceInfluenceStatus | string;
+  influence_scope?: (ProvenanceInfluenceScope | string)[];
+  findings: Record<string, unknown>;
+  evidence_refs: Record<string, unknown>[];
+  rationale: string | null;
+  consumed_fields: string[];
+  decision_usage: AgentContributionDecisionUsage;
+  missing_fields: string[];
+}
+
 export interface CommercialRecommendation {
   recommendation_id: string;
   run_id: string;
@@ -611,6 +691,8 @@ export interface CommercialRecommendation {
   reason_codes: string[];
   assumptions: string[];
   evidence_snapshot: Record<string, unknown>;
+  provenance_schema_version?: string;
+  agent_contributions?: AgentContribution[];
   idempotency_key: string;
   expires_at: string;
   created_at: string;
@@ -636,6 +718,8 @@ export interface CommercialEvidence {
   content_checksum: string;
   assumptions: string[];
   evidence_snapshot: Record<string, unknown>;
+  provenance_schema_version?: string;
+  agent_contributions?: AgentContribution[];
   data_classification: DataClassification;
 }
 
