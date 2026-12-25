@@ -72,3 +72,73 @@ export function ago(ts: number | string, now = Date.now()) {
 
 export const when = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+// ---- Decimal-safe helpers for Phase 2C–3 multi-agent endpoints ----
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  GBP: "£",
+  USD: "$",
+  EUR: "€",
+};
+
+/**
+ * Formats a backend decimal string with thousands separators WITHOUT converting to
+ * IEEE-754 float. Distinguishes null / undefined / empty ("–") from literal "0".
+ */
+export function formatDecimal(value: string | null | undefined, fallback = "–"): string {
+  if (value === null || value === undefined || value.trim() === "") return fallback;
+  const trimmed = value.trim();
+  const match = trimmed.match(/^([+-]?)(\d+)(?:\.(\d+))?$/);
+  if (!match) return trimmed;
+  const [, sign, intPart, fracPart] = match;
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fracPart !== undefined ? `${sign}${groupedInt}.${fracPart}` : `${sign}${groupedInt}`;
+}
+
+/**
+ * Formats a backend decimal string using the backend-provided ISO currency code
+ * without hardcoding USD/GBP or losing decimal precision.
+ */
+export function formatCurrency(
+  value: string | null | undefined,
+  currency: string | null | undefined,
+  fallback = "–",
+): string {
+  if (value === null || value === undefined || value.trim() === "") return fallback;
+  const trimmed = value.trim();
+  const negative = trimmed.startsWith("-");
+  const abs = negative ? trimmed.slice(1) : trimmed;
+  const formatted = formatDecimal(abs, fallback);
+  if (formatted === fallback) return fallback;
+  const code = currency?.trim().toUpperCase();
+  if (!code) return negative ? `-${formatted}` : formatted;
+  const symbol = CURRENCY_SYMBOLS[code];
+  if (symbol) return `${negative ? "-" : ""}${symbol}${formatted}`;
+  return `${negative ? "-" : ""}${code} ${formatted}`;
+}
+
+export function formatUnitPrice(
+  value: string | null | undefined,
+  currency: string | null | undefined,
+  unit: string | null | undefined,
+  fallback = "–",
+): string {
+  const base = formatCurrency(value, currency, fallback);
+  if (base === fallback) return fallback;
+  const u = unit?.trim();
+  return u ? `${base} / ${u}` : base;
+}
+
+const DATA_CLASSIFICATION_LABELS: Record<string, string> = {
+  ESTIMATE: "Estimate",
+  SYNTHETIC_MASTER: "Synthetic master",
+  SYNTHETIC_FEED: "Synthetic feed",
+  ASSUMPTION: "Assumption",
+  SIMULATED_ACTUAL: "Simulated actual",
+  HISTORICAL_ACTUAL: "Historical actual",
+};
+
+export function formatDataClassification(cls: string | null | undefined): string {
+  if (!cls) return "Unknown";
+  return DATA_CLASSIFICATION_LABELS[cls] ?? cls;
+}
