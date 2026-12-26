@@ -5,10 +5,25 @@ import {
   Competitor, ago, competitor, count, gapStrengthWords, horizonWords, money, optionLabel, packSize, pct, price,
   ruleSentence, suggestionHeadline,
 } from "../format";
+import {
+  deriveWritePermissions,
+  FAIL_CLOSED_IDENTITY_STATE,
+  type IdentityState,
+} from "../lib/identityState";
 import { useApi, useNow } from "../useApi";
 
-export function RecPanel({ id, productsBySku, onDecided }: {
-  id: string; productsBySku: Record<string, Product>; onDecided: (id: string) => void;
+export function RecPanel({
+  id,
+  productsBySku,
+  onDecided,
+  identityState = FAIL_CLOSED_IDENTITY_STATE,
+  onIdentityInvalidated,
+}: {
+  id: string;
+  productsBySku: Record<string, Product>;
+  onDecided: (id: string) => void;
+  identityState?: IdentityState;
+  onIdentityInvalidated?: () => void;
 }) {
   const { data: r, error, loading, reload } = useApi(() => api.recommendation(id), [id]);
 
@@ -72,8 +87,14 @@ export function RecPanel({ id, productsBySku, onDecided }: {
 
       <Details r={r} />
       {r.status === "PENDING" || expired
-        ? <DecisionBar r={r} expired={expired} onDone={() => { reload(true); onDecided(r.id); }}
-                       onReload={() => reload(true)} />
+        ? <DecisionBar
+            r={r}
+            expired={expired}
+            identityState={identityState}
+            onIdentityInvalidated={onIdentityInvalidated}
+            onDone={() => { reload(true); onDecided(r.id); }}
+            onReload={() => reload(true)}
+          />
         : <Decided r={r} />}
     </div>
   );
@@ -374,8 +395,20 @@ function Details({ r }: { r: RecDetail }) {
 const APPROVE_REASONS = ["Gap has lasted too long", "Protects our price image", "Profit still healthy"];
 const REJECT_REASONS = ["Their promotion will end soon", "Protect our profit", "Need more data first"];
 
-function DecisionBar({ r, expired = false, onDone, onReload }: {
-  r: RecDetail; expired?: boolean; onDone: () => void; onReload: () => void;
+function DecisionBar({
+  r,
+  expired = false,
+  identityState = FAIL_CLOSED_IDENTITY_STATE,
+  onIdentityInvalidated,
+  onDone,
+  onReload,
+}: {
+  r: RecDetail;
+  expired?: boolean;
+  identityState?: IdentityState;
+  onIdentityInvalidated?: () => void;
+  onDone: () => void;
+  onReload: () => void;
 }) {
   const [reason, setReason] = useState("");
   const [ackRisk, setAckRisk] = useState(false);
@@ -383,11 +416,29 @@ function DecisionBar({ r, expired = false, onDone, onReload }: {
   const [error, setError] = useState<string | null>(null);
   const valid = reason.trim().length >= 3;
   const needsRiskAck = !!r.proposal.depends_on_unvalidated_assumption;
-  const canApprove = !expired && r.approvable !== false && valid && !busy && (!needsRiskAck || ackRisk);
-  const canReject = !expired && valid && !busy;
+  const perms = deriveWritePermissions(identityState, {
+    category: r.scope.category,
+    status: r.status,
+    expired,
+    approvable: r.approvable !== false,
+    requiresRiskAck: needsRiskAck,
+    riskAcknowledged: ackRisk,
+    reasonValid: valid,
+    busy: !!busy,
+  });
+  const isIdentityBlocked =
+    perms.identityStatus === "loading" ||
+    perms.identityStatus === "error" ||
+    perms.identityStatus === "insufficient_scope";
+  const canApprove = perms.canApprove;
+  const canReject = perms.canReject;
 
   async function submit(outcome: "approve" | "reject") {
-    if (expired) return;
+    const allowed = outcome === "approve" ? perms.canApprove : perms.canReject;
+    if (expired || !allowed) {
+      if (isIdentityBlocked && perms.userMessage) setError(perms.userMessage);
+      return;
+    }
     setBusy(outcome);
     setError(null);
     try {
@@ -403,7 +454,9 @@ function DecisionBar({ r, expired = false, onDone, onReload }: {
       }
       setError(msg);
       setBusy(null);
-      if (e instanceof ApiError && (e.status === 409 || e.status === 422)) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        onIdentityInvalidated?.();
+      } else if (e instanceof ApiError && (e.status === 409 || e.status === 422)) {
         toast(`Decision not saved (${e.status}): ${msg} — refreshed record.`);
         setAckRisk(false);
         onReload();
@@ -418,15 +471,20 @@ function DecisionBar({ r, expired = false, onDone, onReload }: {
           Expired — this recommendation can no longer be approved or rejected.
         </div>
       )}
-      {!expired && needsRiskAck && r.approvable !== false && (
+      {!expired && isIdentityBlocked && perms.userMessage && (
+        <div className="err" role={perms.identityStatus === "error" ? "alert" : "status"} style={{ marginBottom: 10 }}>
+          {perms.userMessage}
+        </div>
+      )}
+      {!expired && !isIdentityBlocked && needsRiskAck && r.approvable !== false && (
         <label className="small" style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
-          <input type="checkbox" checked={ackRisk} onChange={(e) => setAckRisk(e.target.checked)} disabled={!!busy} />
+          <input type="checkbox" checked={ackRisk} onChange={(e) => setAckRisk(e.target.checked)} disabled={!perms.canAckRisk} />
           I acknowledge this approval depends on unvalidated policy assumptions (KVI basket halo).
         </label>
       )}
       <div className="decide-row">
         <label className="sr" htmlFor="reason">Reason (required)</label>
-        <textarea id="reason" rows={1} value={reason} disabled={expired}
+        <textarea id="reason" rows={1} value={reason} disabled={!perms.canEditReason}
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="Why? (required reason)" />
         <button className="btn primary" disabled={!canApprove} onClick={() => submit("approve")}>
@@ -438,7 +496,7 @@ function DecisionBar({ r, expired = false, onDone, onReload }: {
       </div>
       <div className="chips">
         {[...APPROVE_REASONS, ...REJECT_REASONS].map((t) => (
-          <button key={t} className="chip" type="button" disabled={expired} onClick={() => setReason(t)}>{t}</button>
+          <button key={t} className="chip" type="button" disabled={!perms.canEditReason} onClick={() => setReason(t)}>{t}</button>
         ))}
       </div>
       {error && <div className="err" role="alert">{error}</div>}
@@ -446,7 +504,7 @@ function DecisionBar({ r, expired = false, onDone, onReload }: {
         <span>{expired
           ? "Expired suggestions are kept for the audit trail only."
           : "Decision recorded. No store price changed. Automatic execution is disabled."}</span>
-        {!expired && !valid && <span>Write or pick a reason to enable the buttons</span>}
+        {!expired && !isIdentityBlocked && !valid && <span>Write or pick a reason to enable the buttons</span>}
       </div>
     </section>
   );

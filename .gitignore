@@ -36,3 +36,5 @@ Thumbs.db
 
 # --- Run-time output ---
 logs/
+ui/cockpit/playwright-report/
+ui/cockpit/test-results/

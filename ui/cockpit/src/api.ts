@@ -9,6 +9,9 @@ export interface PrincipalInfo {
   role: string;
   allowed_categories: string[] | null;
   simulated: boolean;
+  /** Optional authoritative backend fields (not yet returned by /api/me). */
+  auth_mode?: string;
+  available_demo_principals?: string[];
 }
 
 export interface GapHistoryPoint {
@@ -203,17 +206,66 @@ export type KnownDemoPrincipal =
   | "demo.viewer";
 
 export const DEFAULT_DEMO_PRINCIPAL: KnownDemoPrincipal = "demo.pricing.manager";
+export const DEMO_PRINCIPAL_STORAGE_KEY = "uc4.demo_principal";
 
-/** Explicit, centralized demo principal state. Never switched automatically on 403. */
-let currentDemoPrincipal: string | null = DEFAULT_DEMO_PRINCIPAL;
+function readSessionDemoPrincipal(): string | null {
+  try {
+    if (typeof sessionStorage === "undefined") return DEFAULT_DEMO_PRINCIPAL;
+    const raw = sessionStorage.getItem(DEMO_PRINCIPAL_STORAGE_KEY);
+    const trimmed = raw?.trim() ?? "";
+    return trimmed.length > 0 ? trimmed : DEFAULT_DEMO_PRINCIPAL;
+  } catch {
+    return DEFAULT_DEMO_PRINCIPAL;
+  }
+}
+
+function writeSessionDemoPrincipal(principal: string | null): void {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (principal === null) sessionStorage.removeItem(DEMO_PRINCIPAL_STORAGE_KEY);
+    else sessionStorage.setItem(DEMO_PRINCIPAL_STORAGE_KEY, principal);
+  } catch {
+    /* ignore storage unavailability */
+  }
+}
+
+/** Explicit, centralized demo principal state (session-scoped only, never localStorage).
+ *  Never switched automatically on 403. */
+let currentDemoPrincipal: string | null = readSessionDemoPrincipal();
 
 export function getDemoPrincipal(): string | null {
   return currentDemoPrincipal;
 }
 
-export function setDemoPrincipal(principal: string | null): void {
-  const trimmed = principal?.trim() ?? "";
-  currentDemoPrincipal = trimmed.length > 0 ? trimmed : null;
+/**
+ * Explicitly update the active demo principal for the current session.
+ * When `allowedPrincipals` is supplied, arbitrary values outside the allowlist
+ * are rejected and state is left unchanged.
+ */
+export function setDemoPrincipal(
+  principal: string | null,
+  allowedPrincipals?: readonly string[],
+): boolean {
+  if (principal === null) {
+    currentDemoPrincipal = null;
+    writeSessionDemoPrincipal(null);
+    return true;
+  }
+  const trimmed = principal.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (allowedPrincipals && !allowedPrincipals.includes(trimmed)) {
+    return false;
+  }
+  currentDemoPrincipal = trimmed;
+  writeSessionDemoPrincipal(trimmed);
+  return true;
+}
+
+export function clearDemoPrincipal(): void {
+  currentDemoPrincipal = null;
+  writeSessionDemoPrincipal(null);
 }
 
 export type DataClassification =
@@ -1014,6 +1066,8 @@ export interface ForecastFilters extends PaginationFilter {
   origin_date?: string;
 }
 
+export type ApiErrorKind = "http" | "network" | "timeout" | "malformed";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -1021,6 +1075,7 @@ export class ApiError extends Error {
     public reasonCodes: string[] = [],
     public requiresRegeneration = false,
     public validationErrors: ValidationErrorItem[] = [],
+    public kind: ApiErrorKind = "http",
   ) {
     super(message);
   }
@@ -1129,11 +1184,22 @@ async function call<T>(path: string, init?: RequestInit, options?: CallOptions):
   if (init?.headers) {
     Object.assign(headers, init.headers);
   }
+  const controller = !init?.signal ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 15_000) : null;
   let res: Response;
   try {
-    res = await fetch(path, { ...init, headers });
-  } catch {
-    throw new ApiError(0, "Cannot reach the API. Is it running on port 8000?");
+    res = await fetch(path, {
+      ...init,
+      headers,
+      signal: init?.signal ?? controller?.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError(0, "Request timed out. The API did not respond in time.", [], false, [], "timeout");
+    }
+    throw new ApiError(0, "Cannot reach the API. Is it running on port 8000?", [], false, [], "network");
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
   }
   if (!res.ok) {
     let detail = res.statusText;
@@ -1150,9 +1216,13 @@ async function call<T>(path: string, init?: RequestInit, options?: CallOptions):
         validationErrors = parsed.validationErrors;
       }
     } catch { /* not JSON */ }
-    throw new ApiError(res.status, detail, reasonCodes, requiresRegeneration, validationErrors);
+    throw new ApiError(res.status, detail, reasonCodes, requiresRegeneration, validationErrors, "http");
   }
-  return res.json() as Promise<T>;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError(res.status, "Received an invalid response from the API.", [], false, [], "malformed");
+  }
 }
 
 export const api = {

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export function useApi<T>(load: () => Promise<T>, deps: unknown[], refreshMs?: number) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const loadRef = useRef(load);
@@ -15,13 +16,29 @@ export function useApi<T>(load: () => Promise<T>, deps: unknown[], refreshMs?: n
     const id = ++requestId.current;          // ignore answers that arrive after a newer request
     if (!quiet) setLoading(true);
     return loadRef.current()
-      .then((d) => { if (id === requestId.current) { setData(d); setError(null); setUpdatedAt(Date.now()); } })
-      .catch((e: Error) => { if (id === requestId.current) setError(e.message); })
-      .finally(() => { if (id === requestId.current) setLoading(false); });
+      .then((d) => {
+        if (id === requestId.current) {
+          setData(d);
+          setError(null);
+          setErrorKind(null);
+          setUpdatedAt(Date.now());
+        }
+      })
+      .catch((e: Error & { kind?: string }) => {
+        if (id === requestId.current) {
+          setError(e.message);
+          setErrorKind(typeof e.kind === "string" ? e.kind : "unknown");
+        }
+      })
+      .finally(() => {
+        if (id === requestId.current) setLoading(false);
+      });
   }, []);
 
   useEffect(() => {
     setData(null);
+    setError(null);
+    setErrorKind(null);
     reload();
   }, deps); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -31,7 +48,7 @@ export function useApi<T>(load: () => Promise<T>, deps: unknown[], refreshMs?: n
     return () => clearInterval(t);
   }, [refreshMs, reload]);
 
-  return { data, error, loading, reload, updatedAt };
+  return { data, error, errorKind, loading, reload, updatedAt };
 }
 
 /** Re-renders every `ms` so "updated 5s ago" style labels keep moving. */

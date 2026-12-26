@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api, type AuditItem, type RecSummary } from "../api";
 import { ErrorBox, Skeleton } from "../components";
+import { DataClassificationBadge } from "../components/DataClassificationBadge";
 import { ago, optionLabel, price, when } from "../format";
 import { useApi, useNow } from "../useApi";
 
@@ -105,28 +106,35 @@ export function History() {
           </p>
         </div>
 
-        {audit.data &&
-          (audit.data.chain.valid ? (
-            <div
-              className="inline-flex items-center gap-[8px] rounded-full border border-solid border-[#b7e2d3] bg-[#e7f5ef] py-[6px] pr-[14px] pl-[7px] text-[13px] font-semibold text-[#18766f]"
-              role="status"
-            >
-              <span className="inline-grid h-[22px] w-[22px] place-items-center rounded-full bg-[#18766f] text-[12px] text-white">
-                ✓
-              </span>
-              Record intact · {audit.data.chain.rows} entries checked
-            </div>
-          ) : (
-            <div
-              className="inline-flex items-center gap-[8px] rounded-full border border-solid border-[#ebcdd3] bg-[#fdf2f4] py-[6px] pr-[14px] pl-[7px] text-[13px] font-semibold text-[#a13447]"
-              role="alert"
-            >
-              <span className="inline-grid h-[22px] w-[22px] place-items-center rounded-full bg-[#a13447] text-[12px] text-white">
-                ✕
-              </span>
-              Record was altered at entry #{audit.data.chain.broken_at_seq}
-            </div>
-          ))}
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <DataClassificationBadge
+            classification={null}
+            isHistoricalSnapshot
+            sourceRef="GET /api/audit"
+          />
+          {audit.data &&
+            (audit.data.chain.valid ? (
+              <div
+                className="inline-flex items-center gap-[8px] rounded-full border border-solid border-[#b7e2d3] bg-[#e7f5ef] py-[6px] pr-[14px] pl-[7px] text-[13px] font-semibold text-[#18766f]"
+                role="status"
+              >
+                <span className="inline-grid h-[22px] w-[22px] place-items-center rounded-full bg-[#18766f] text-[12px] text-white">
+                  ✓
+                </span>
+                Record intact · {audit.data.chain.rows} entries checked
+              </div>
+            ) : (
+              <div
+                className="inline-flex items-center gap-[8px] rounded-full border border-solid border-[#ebcdd3] bg-[#fdf2f4] py-[6px] pr-[14px] pl-[7px] text-[13px] font-semibold text-[#a13447]"
+                role="alert"
+              >
+                <span className="inline-grid h-[22px] w-[22px] place-items-center rounded-full bg-[#a13447] text-[12px] text-white">
+                  ✕
+                </span>
+                Record was altered at entry #{audit.data.chain.broken_at_seq}
+              </div>
+            ))}
+        </div>
       </div>
 
       {/* Filter pills matching Figma history-screenshot.png (real audit categories only) */}

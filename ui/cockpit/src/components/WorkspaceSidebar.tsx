@@ -9,13 +9,14 @@ export type WorkspaceSection =
   | "history"
   | "notifications"
   | "todo"
+  | "analytics"
   | "messages";
 
 interface NavItem {
   id: WorkspaceSection;
   label: string;
   href: string;
-  icon: string;
+  icon?: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -23,6 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "history", label: "History", href: "#/history", icon: historyIcon },
   { id: "notifications", label: "Notifications", href: "#/notifications", icon: notificationsIcon },
   { id: "todo", label: "To do list", href: "#/todo", icon: todoIcon },
+  { id: "analytics", label: "Analytics", href: "#/analytics" },
   { id: "messages", label: "Messages", href: "#/messages", icon: messagesIcon },
 ];
 
@@ -75,13 +77,31 @@ export function WorkspaceSidebar({
                   : "bg-transparent font-medium text-[#4c5568] hover:bg-[#eef1f6] hover:text-[#171e31]"
               }`}
             >
-              <img
-                src={item.icon}
-                alt=""
-                width={20}
-                height={20}
-                className={`h-[20px] w-[20px] shrink-0 ${isActive ? "opacity-100" : "opacity-85"}`}
-              />
+              {item.icon ? (
+                <img
+                  src={item.icon}
+                  alt=""
+                  width={20}
+                  height={20}
+                  className={`h-[20px] w-[20px] shrink-0 ${isActive ? "opacity-100" : "opacity-85"}`}
+                />
+              ) : (
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  aria-hidden="true"
+                  className="h-[20px] w-[20px] shrink-0"
+                >
+                  <path
+                    d="M3 15.5H17M5 12.5V9.5M10 12.5V5.5M15 12.5V7.5"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              )}
               <span className="flex-1 whitespace-nowrap">{item.label}</span>
               {item.id === "todo" && pendingCount != null && (
                 <span

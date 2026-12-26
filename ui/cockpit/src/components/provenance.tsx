@@ -4,7 +4,8 @@ import type {
   CommoditySecondarySourceRecord,
   DataClassification,
 } from "../api";
-import { formatDataClassification, formatDecimal } from "../format";
+import { formatDecimal } from "../format";
+import { DataClassificationBadge } from "./DataClassificationBadge";
 
 export const AGENT_DISPLAY_ORDER = ["competitive", "inventory", "commodity"] as const;
 
@@ -395,11 +396,30 @@ export function formatEvidenceRefSummary(item: Record<string, unknown>): string 
   }
 }
 
-export function ClassificationBadge({ value }: { value: DataClassification | null | undefined }) {
+export function ClassificationBadge({
+  value,
+  isStale,
+  estimationFlag,
+  sourceRef,
+  timestamp,
+  isHistoricalSnapshot,
+}: {
+  value: DataClassification | null | undefined;
+  isStale?: boolean;
+  estimationFlag?: string | null;
+  sourceRef?: string | null;
+  timestamp?: string | null;
+  isHistoricalSnapshot?: boolean;
+}) {
   return (
-    <span className="inline-flex items-center rounded-full border border-dashed border-[#c7d0e0] bg-[#f7f9fc] px-[9px] py-[3px] text-[11px] font-semibold leading-[16px] text-[#536075] whitespace-nowrap">
-      {formatDataClassification(value)}
-    </span>
+    <DataClassificationBadge
+      classification={value}
+      isStale={isStale}
+      estimationFlag={estimationFlag}
+      sourceRef={sourceRef}
+      timestamp={timestamp}
+      isHistoricalSnapshot={isHistoricalSnapshot}
+    />
   );
 }
 

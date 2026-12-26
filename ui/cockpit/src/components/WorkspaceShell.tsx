@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { PrincipalInfo } from "../api";
+import type { IdentityState } from "../lib/identityState";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 import { WorkspaceSidebar, type WorkspaceSection } from "./WorkspaceSidebar";
 
@@ -8,6 +9,7 @@ export const SECTION_LABELS: Record<WorkspaceSection, string> = {
   history: "History",
   notifications: "Notifications",
   todo: "To do list",
+  analytics: "Analytics",
   messages: "Messages",
 };
 
@@ -16,6 +18,9 @@ export interface WorkspaceShellProps {
   pendingCount?: number | null;
   pendingTitle?: string;
   principal?: PrincipalInfo | null;
+  identityState?: IdentityState;
+  onRetryIdentity?: () => void;
+  onSwitchDemoPrincipal?: (nextPrincipal: string) => void;
   liveError: boolean;
   updatedAt: number | null;
   latestDataDate?: string | null;
@@ -28,6 +33,9 @@ export function WorkspaceShell({
   pendingCount,
   pendingTitle,
   principal,
+  identityState,
+  onRetryIdentity,
+  onSwitchDemoPrincipal,
   liveError,
   updatedAt,
   latestDataDate,
@@ -50,6 +58,9 @@ export function WorkspaceShell({
         <WorkspaceHeader
           sectionLabel={SECTION_LABELS[active]}
           principal={principal}
+          identityState={identityState}
+          onRetryIdentity={onRetryIdentity}
+          onSwitchDemoPrincipal={onSwitchDemoPrincipal}
           liveError={liveError}
           updatedAt={updatedAt}
           latestDataDate={latestDataDate}
