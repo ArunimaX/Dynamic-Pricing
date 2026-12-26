@@ -20,7 +20,7 @@ interface PendingRow {
   status: string;
   badgeText: string;
   badgeClass: string;
-  href: string;
+  href?: string;
   classification: string;
 }
 
@@ -121,7 +121,6 @@ export function TodoList() {
         status: r.status,
         badgeText: r.has_revision_conflict ? "Conflict blocked" : r.depends_on_unvalidated_assumption ? "Assumption ack" : "Awaiting review",
         badgeClass: r.has_revision_conflict ? "bg-[#fdf2f4] text-[#a13447]" : "bg-[#fff2da] text-[#805118]",
-        href: `#/rec/${r.id}`,
         classification: "ESTIMATE",
       };
     });
@@ -269,12 +268,18 @@ export function TodoList() {
                       title="Read-only queue item — approve or reject inside the review screen"
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
-                      <a
-                        href={row.href}
-                        className="text-[14px] font-semibold leading-[20px] text-[#171e31] no-underline hover:text-[#293d9e] hover:underline"
-                      >
-                        {row.title}
-                      </a>
+                      {row.href ? (
+                        <a
+                          href={row.href}
+                          className="text-[14px] font-semibold leading-[20px] text-[#171e31] no-underline hover:text-[#293d9e] hover:underline"
+                        >
+                          {row.title}
+                        </a>
+                      ) : (
+                        <span className="text-[14px] font-semibold leading-[20px] text-[#171e31]">
+                          {row.title}
+                        </span>
+                      )}
                       <div className="flex flex-wrap items-center gap-[8px]">
                         <span className="text-[12px] text-[#536075]">{row.subtitle}</span>
                         <span className="rounded-full border border-dashed border-[#c7d0e0] bg-[#f7f9fc] px-[7px] py-[1px] text-[10px] font-semibold text-[#536075]">

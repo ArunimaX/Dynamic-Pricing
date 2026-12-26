@@ -24,8 +24,8 @@ interface AlertItem {
   detail: string;
   timestamp: string | null;
   classification: string;
-  href: string;
-  linkLabel: string;
+  href?: string;
+  linkLabel?: string;
 }
 
 export function Notifications() {
@@ -121,8 +121,6 @@ export function Notifications() {
         detail: c.conflict_reason,
         timestamp: c.detected_at,
         classification: "ESTIMATE",
-        href: `#/rec/${c.existing_recommendation_id}`,
-        linkLabel: "Inspect recommendation",
       });
     }
 
@@ -312,12 +310,14 @@ export function Notifications() {
                     <span className="rounded-full border border-dashed border-[#c7d0e0] bg-[#f7f9fc] px-[8px] py-[2px] text-[10px] font-semibold text-[#536075]">
                       {formatDataClassification(item.classification)}
                     </span>
-                    <a
-                      href={item.href}
-                      className="text-[12px] font-semibold text-[#293d9e] no-underline hover:underline"
-                    >
-                      {item.linkLabel} →
-                    </a>
+                    {item.href && item.linkLabel && (
+                      <a
+                        href={item.href}
+                        className="text-[12px] font-semibold text-[#293d9e] no-underline hover:underline"
+                      >
+                        {item.linkLabel} →
+                      </a>
+                    )}
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-[4px] sm:flex-row sm:items-center sm:gap-[10px]">

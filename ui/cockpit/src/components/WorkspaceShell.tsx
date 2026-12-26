@@ -20,8 +20,6 @@ export interface WorkspaceShellProps {
   updatedAt: number | null;
   latestDataDate?: string | null;
   now: number;
-  showHowButton?: boolean;
-  onShowHow?: () => void;
   children: ReactNode;
 }
 
@@ -34,8 +32,6 @@ export function WorkspaceShell({
   updatedAt,
   latestDataDate,
   now,
-  showHowButton,
-  onShowHow,
   children,
 }: WorkspaceShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -58,8 +54,6 @@ export function WorkspaceShell({
           updatedAt={updatedAt}
           latestDataDate={latestDataDate}
           now={now}
-          showHowButton={showHowButton}
-          onShowHow={onShowHow}
           onOpenMobileMenu={() => setMobileOpen(true)}
         />
 

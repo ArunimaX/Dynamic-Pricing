@@ -8,8 +8,6 @@ export interface WorkspaceHeaderProps {
   updatedAt: number | null;
   latestDataDate?: string | null;
   now: number;
-  showHowButton?: boolean;
-  onShowHow?: () => void;
   onOpenMobileMenu: () => void;
 }
 
@@ -20,8 +18,6 @@ export function WorkspaceHeader({
   updatedAt,
   latestDataDate,
   now,
-  showHowButton,
-  onShowHow,
   onOpenMobileMenu,
 }: WorkspaceHeaderProps) {
   const statusLabel = liveError
@@ -61,16 +57,6 @@ export function WorkspaceHeader({
             {principal.actor_id}
             <span className="ml-[6px] text-[#68748a]">({principal.role})</span>
           </span>
-        )}
-
-        {showHowButton && onShowHow && (
-          <button
-            type="button"
-            onClick={onShowHow}
-            className="cursor-pointer rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[10px] py-[4px] text-[12px] font-medium leading-[18px] text-[#293d9e] hover:bg-[#f2f4ff]"
-          >
-            How it works
-          </button>
         )}
 
         <div

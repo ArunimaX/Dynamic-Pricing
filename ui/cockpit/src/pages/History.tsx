@@ -230,17 +230,12 @@ function EventRow({
   now: number;
   showDivider: boolean;
 }) {
-  const id = recId(a);
   const cId = commRecId(a);
   const name = rec?.scope.name ?? String(a.payload.scope_key ?? a.subject);
   const option = optionLabel(String(a.payload.recommended_option ?? ""));
   const who = a.actor.startsWith("agent:") ? "The pricing assistant" : a.actor;
   const link = cId ? (
     <a href={`#/decisions/${cId}`} className="font-semibold text-[#293d9e] no-underline hover:underline">
-      {name}
-    </a>
-  ) : id ? (
-    <a href={`#/rec/${id}`} className="font-semibold text-[#293d9e] no-underline hover:underline">
       {name}
     </a>
   ) : (
