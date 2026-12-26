@@ -120,7 +120,7 @@ def test_m1_01_populated_008_to_009_upgrade_and_immutability(test_db_url):
         assert tgen == "O"
 
     applied = migrate_mod.migrate(test_db_url)
-    assert applied == ["009_inventory_planning_separation.sql", "010_event_outbox.sql", "011_event_projections.sql", "012_event_ordering_and_world_isolation.sql", "013_forecasting_and_inventory_intelligence.sql", "014_inventory_allocation_agent.sql", "015_inventory_planning_commitments.sql", "016_commercial_decision_agent.sql", "017_commodity_intelligence.sql", "018_commercial_evidence_snapshot.sql", "019_commercial_provenance_immutability.sql"]
+    assert applied == ["009_inventory_planning_separation.sql", "010_event_outbox.sql", "011_event_projections.sql", "012_event_ordering_and_world_isolation.sql", "013_forecasting_and_inventory_intelligence.sql", "014_inventory_allocation_agent.sql", "015_inventory_planning_commitments.sql", "016_commercial_decision_agent.sql", "017_commodity_intelligence.sql", "018_commercial_evidence_snapshot.sql", "019_commercial_provenance_immutability.sql", "020_append_only_truncate_guards.sql"]
 
     # Re-running is idempotent
     assert migrate_mod.migrate(test_db_url) == []
@@ -201,7 +201,7 @@ def test_m1_01_injected_failure_rolls_back_atomically(test_db_url):
         assert tgen == "O"
 
     # Retrying after failure succeeds cleanly
-    assert migrate_mod.migrate(test_db_url) == ["009_inventory_planning_separation.sql", "010_event_outbox.sql", "011_event_projections.sql", "012_event_ordering_and_world_isolation.sql", "013_forecasting_and_inventory_intelligence.sql", "014_inventory_allocation_agent.sql", "015_inventory_planning_commitments.sql", "016_commercial_decision_agent.sql", "017_commodity_intelligence.sql", "018_commercial_evidence_snapshot.sql", "019_commercial_provenance_immutability.sql"]
+    assert migrate_mod.migrate(test_db_url) == ["009_inventory_planning_separation.sql", "010_event_outbox.sql", "011_event_projections.sql", "012_event_ordering_and_world_isolation.sql", "013_forecasting_and_inventory_intelligence.sql", "014_inventory_allocation_agent.sql", "015_inventory_planning_commitments.sql", "016_commercial_decision_agent.sql", "017_commodity_intelligence.sql", "018_commercial_evidence_snapshot.sql", "019_commercial_provenance_immutability.sql", "020_append_only_truncate_guards.sql"]
 
 
 def test_m1_02_null_eta_link_without_initial_plan_is_quarantined():

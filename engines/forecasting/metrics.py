@@ -125,6 +125,7 @@ MODEL_COMPLEXITY_RANK: dict[str, int] = {
     "naive": 1,
     "historical_mean": 1,
     "seasonal_naive": 2,
+    "last_week_mean": 2,
     "ma_3": 2,
     "ma_7": 2,
     "ma_14": 2,
@@ -136,7 +137,10 @@ MODEL_COMPLEXITY_RANK: dict[str, int] = {
     "tsb": 4,
     "holt": 5,
     "holt_winters_add": 6,
+    "ridge_direct": 7,
+    "ridge_avail_only": 7,
     "ridge_A_demand_calendar": 7,
+    "ridge_stockout_hist": 8,
     "ridge_B_demand_calendar_price": 8,
     "ridge_C_full_availability": 9,
 }
@@ -152,8 +156,8 @@ def select_champion_model(
 
     Never forces ML to win. Returns `(selected_model_id, rationale)`.
     """
-    if tie_rel_tol < 0.0:
-        raise ValueError("tie_rel_tol must be >= 0")
+    if not math.isfinite(tie_rel_tol) or tie_rel_tol < 0.0:
+        raise ValueError("tie_rel_tol must be finite and >= 0")
     eligible = [
         c for c in candidates
         if c.n_obs > 0 and c.wape is not None and math.isfinite(c.wape) and c.wape >= 0.0
@@ -172,13 +176,15 @@ def select_champion_model(
         key=lambda c: (
             MODEL_COMPLEXITY_RANK.get(c.model_id, 50),
             c.wape if c.wape is not None else math.inf,
-            abs(c.bias) if c.bias is not None else math.inf,
+            abs(c.bias) if (c.bias is not None and math.isfinite(c.bias)) else math.inf,
             c.model_id,
         ),
     )[0]
+    mae_str = f"{chosen.mae:.4f}" if (chosen.mae is not None and math.isfinite(chosen.mae)) else "N/A"
+    bias_str = f"{chosen.bias:.6f}" if (chosen.bias is not None and math.isfinite(chosen.bias)) else "N/A"
     rationale = (
-        f"Selected {chosen.model_id} (wape={chosen.wape:.5f}, mae={chosen.mae:.4f}, "
-        f"bias={chosen.bias if chosen.bias is not None else 'N/A'}) "
+        f"Selected {chosen.model_id} (wape={chosen.wape:.5f}, mae={mae_str}, "
+        f"bias={bias_str}) "
         f"within {tie_rel_tol*100:.1f}% relative WAPE of best ({best_wape:.5f}); simpler complexity favored."
     )
     return chosen.model_id, rationale

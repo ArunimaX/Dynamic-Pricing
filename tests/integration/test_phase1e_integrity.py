@@ -683,6 +683,7 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
         "017_commodity_intelligence.sql",
         "018_commercial_evidence_snapshot.sql",
         "019_commercial_provenance_immutability.sql",
+        "020_append_only_truncate_guards.sql",
     ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid
