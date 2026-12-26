@@ -7,6 +7,7 @@ on:
       - main
       - arunima/mvp-v1
       - Promothesh/mvp1
+      - Indrani/mvp1
 
 permissions:
   contents: read
@@ -15,6 +16,7 @@ jobs:
   backend:
     name: Backend tests and coverage
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -45,7 +47,8 @@ jobs:
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt
-      - run: python -m pytest tests/unit/test_engines_competitive.py -q
+      - run: python -m pip check
+      - run: python -m pytest tests/unit/test_engines_competitive.py tests/unit/test_ridge_float_frame.py -q
       - run: python -m pytest tests/integration/test_expiry.py -q
       - run: python -m pytest -q
       - run: python -m pytest --cov=engines --cov-branch --cov-report=term-missing
@@ -53,6 +56,7 @@ jobs:
   frontend:
     name: Cockpit typecheck and build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: ui/cockpit

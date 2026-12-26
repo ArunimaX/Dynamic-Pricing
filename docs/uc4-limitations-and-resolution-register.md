@@ -110,3 +110,15 @@ Promothesh Chatterjee is temporarily responsible for all project workstreams (da
 | M1-04 | `INV-S5` report used `OIL-001` instead of authoritative `SNK-004` | Derived directly from `build_scenario_packs()["INV-S5"]` with both donors | `test_m1_04_inv_s5_uses_authoritative_snk_004` | VERIFIED | Promothesh Chatterjee |
 | M1-05 | Difference of marginal medians confused with median of paired deltas | Added `summarize_paired_deltas` & `simulate_paired_option_delta` (CRN) | `test_m1_05_paired_median_differs_from_diff_of_medians` | VERIFIED | Promothesh Chatterjee |
 | M1-06 | Missing halo reconciliation, joint elasticity sweep, `OIL-006` boundaries, `OIL-002` 2dp, readiness | Implemented in `scripts/commercial_validation.py` | Determinism verified (`JSON`/`MD`) | VERIFIED | Promothesh Chatterjee |
+
+## Phase 3-I Shared Integration & Stabilization Additions
+
+See [phase-3i-acceptance-matrix.md](phase-3i-acceptance-matrix.md) for full `A01`–`A20` and `I01`–`I12` reconciliation. Historical entries above are preserved intact.
+
+| ID | Description | Resolution | Evidence | Status | Owner |
+|---|---|---|---|---|---|
+| 3I-01 | Reviewed Indrani snapshot (`15e53e2c`) provenance, migration `019`, and cockpit integration | Fast-forward integrated onto `Promothesh/mvp1` preserving all 6 commits | `tests/unit/test_phase6b_commercial_provenance.py`, `tests/integration/test_phase6b_commercial_provenance_db.py`, `test_phase5d_malformed_recommendation_json.py` | `PASS_WITH_DOCUMENTED_LIMITATION` (no `BEFORE TRUNCATE` trigger on `commercial.recommendation`) | Promothesh Chatterjee / Indrani Dutta |
+| 3I-02 | Pandas copy-on-write read-only array defect in Ridge (`ValueError: assignment destination is read-only`) | Added `copy=True` in both `fit_ridge` and `predict_ridge` in `engines/forecasting/regression.py` | `tests/unit/test_ridge_float_frame.py` + `tests/unit/test_phase2c_forecasting.py` (`13 passed`), full suite (`416 passed`) | `PASS_VERIFIED` | Promothesh Chatterjee |
+| 3I-03 | FreshRetailNet-50K bounded research pilot (DuckDB 2.0.1 isolated) | Reproduced pinned `train.parquet` SHA-256 and 4 expanding windows; documented in `docs/adr-real-data-and-training-foundation.md` | Macro WAPE: Seasonal Naive `0.4126`, Prev-week Mean `0.3524`, Direct Ridge `0.3501` (`0.67%` < `1.0%` rule) | `PASS_WITH_DOCUMENTED_LIMITATION` (exploratory only; not promoted) | Promothesh Chatterjee |
+| 3I-04 | Frontend branch CI gap & parallel workflow handoff | Added `Indrani/mvp1` to `.github/workflows/ci.yml` push triggers; added `docs/frontend-integration-handoff.md` and `docs/parallel-development-workflow.md` | CI workflow edit + isolated `tsc --noEmit && vite build` | `PASS_VERIFIED` (`Indrani/mvp1` must merge `Promothesh/mvp1` to receive trigger) | Promothesh Chatterjee / Indrani Dutta |
+| 3I-05 | Live browser E2E walkthrough & `UI-02`–`UI-10` | Tracked in `docs/frontend-integration-handoff.md` (Indrani-owned frontend left unmodified) | Static build passed; browser E2E pending | `BLOCKED_FRONTEND_DEPENDENCY` | Indrani Dutta |

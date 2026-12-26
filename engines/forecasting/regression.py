@@ -109,7 +109,7 @@ def fit_ridge(
     if not np.all(np.isfinite(y_arr)):
         raise ValueError("training targets must be finite")
 
-    X = X_df.loc[:, list(feat_names)].to_numpy(dtype=np.float64)
+    X = X_df.loc[:, list(feat_names)].to_numpy(dtype=np.float64, copy=True)
     # Training-only median imputation
     medians = np.zeros(X.shape[1], dtype=np.float64)
     for j in range(X.shape[1]):
@@ -164,7 +164,7 @@ def predict_ridge(
     missing = [c for c in model.feature_names if c not in X_df.columns]
     if missing:
         raise ValueError(f"missing required features for prediction: {missing}")
-    X = X_df.loc[:, list(model.feature_names)].to_numpy(dtype=np.float64)
+    X = X_df.loc[:, list(model.feature_names)].to_numpy(dtype=np.float64, copy=True)
     medians = np.asarray(model.medians, dtype=np.float64)
     means = np.asarray(model.means, dtype=np.float64)
     stds = np.asarray(model.stds, dtype=np.float64)
