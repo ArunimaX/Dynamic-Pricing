@@ -1,0 +1,24 @@
+/* Tailwind CSS v4 integration — global Preflight intentionally disabled so existing
+ * theme.css and semantic components remain visually compatible.
+ * Cascade order: theme < base < components (theme.css) < utilities.
+ */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "./theme.css" layer(components);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@layer base {
+  .tw-scope {
+    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  .tw-scope p {
+    margin: 0;
+  }
+
+  .tw-scope img {
+    display: block;
+    max-width: none;
+  }
+}

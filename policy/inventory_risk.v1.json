@@ -1,0 +1,20 @@
+{
+  "version": "inventory_risk@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_ASSUMPTION",
+  "default_lead_time_days": 3,
+  "default_review_horizon_days": 14,
+  "inbound_event_order": "BEFORE_DEMAND",
+  "eligible_inbound_statuses": ["CONFIRMED", "IN_TRANSIT", "PARTIALLY_RECEIVED"],
+  "overstock_days_of_supply_threshold": 28,
+  "elevated_days_of_supply_threshold": 21,
+  "risk_thresholds": {
+    "critical_stockout_prob": 0.5,
+    "high_stockout_prob": 0.25,
+    "moderate_stockout_prob": 0.1
+  },
+  "assumptions": [
+    "ASSUMPTION: DELAYED shipments are excluded from usable inbound stock until reconfirmed.",
+    "ASSUMPTION: Inbound arrivals default to BEFORE_DEMAND within-day ordering; AFTER_DEMAND is supported for sensitivity checks.",
+    "ASSUMPTION: Missing carrying cost inputs return unknown cost (None), never fabricated £0."
+  ]
+}

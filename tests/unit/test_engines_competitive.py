@@ -176,3 +176,44 @@ def test_kvi_halo_adds_margin_only_for_extra_units():
     extra_units = no_halo["MATCH"].units[1] - no_halo["HOLD"].units[1]
     assert float(halo["MATCH"].gross_margin[1]) == pytest.approx(
         float(no_halo["MATCH"].gross_margin[1] + extra_units * Dec("0.30")), abs=0.05)
+
+
+def test_hold_weekly_erosion_zero_matches_default():
+    assert _opts(hold_weekly_erosion_pct=Dec("0")) == _opts()
+
+
+def test_hold_weekly_erosion_reduces_hold_monotonically():
+    h0 = next(o for o in _opts(hold_weekly_erosion_pct=Dec("0")) if o.name == "HOLD")
+    h1 = next(o for o in _opts(hold_weekly_erosion_pct=Dec("1")) if o.name == "HOLD")
+    h2 = next(o for o in _opts(hold_weekly_erosion_pct=Dec("2")) if o.name == "HOLD")
+    h5 = next(o for o in _opts(hold_weekly_erosion_pct=Dec("5")) if o.name == "HOLD")
+    assert h0.units[1] > h1.units[1] > h2.units[1] > h5.units[1]
+    assert h0.revenue[1] > h1.revenue[1] > h2.revenue[1] > h5.revenue[1]
+    assert h0.gross_margin[1] > h1.gross_margin[1] > h2.gross_margin[1] > h5.gross_margin[1]
+
+
+def test_hold_weekly_erosion_skips_when_no_undercut():
+    no_gap = _opts(competitor_price=Dec("1.99"), hold_weekly_erosion_pct=Dec("5"))
+    base = _opts(competitor_price=Dec("1.99"), hold_weekly_erosion_pct=Dec("0"))
+    assert no_gap == base
+
+
+@pytest.mark.parametrize("bad", ["-0.1", "-5", "100", "120"])
+def test_hold_weekly_erosion_rejects_invalid_rate(bad):
+    with pytest.raises(ValueError):
+        _opts(hold_weekly_erosion_pct=Dec(bad))
+
+
+def test_kvi_halo_uses_units_minus_hold_units_under_erosion():
+    no_halo = {o.name: o for o in _opts(hold_weekly_erosion_pct=Dec("5"))}
+    halo = {o.name: o for o in _opts(hold_weekly_erosion_pct=Dec("5"),
+                                     halo_margin_per_extra_unit=Dec("0.30"))}
+    assert halo["HOLD"].gross_margin == no_halo["HOLD"].gross_margin
+    extra_vs_hold = no_halo["MATCH"].units[1] - no_halo["HOLD"].units[1]
+    assert float(halo["MATCH"].gross_margin[1]) == pytest.approx(
+        float(no_halo["MATCH"].gross_margin[1] + extra_vs_hold * Dec("0.30")), abs=0.05)
+
+
+def test_model_version_bumped_for_1c():
+    from engines.competitive import MODEL_VERSION
+    assert MODEL_VERSION == "engines.competitive@1.1.0"

@@ -69,6 +69,7 @@ def test_make_llm_off_when_disabled(monkeypatch):
 
 
 def test_make_llm_off_when_unreachable(monkeypatch):
+    monkeypatch.setenv("LLM_ENABLED", "true")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:1")
     edge.get_settings.cache_clear()
     try:

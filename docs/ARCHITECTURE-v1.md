@@ -114,7 +114,16 @@ In tests, the model is swapped for LangChain's `FakeListChatModel`, injected thr
 5. The API answers `{"status": "APPROVED", "audit_hash": "..."}`. The UI reloads the recommendation and shows the decision.
 6. **Proof:** the History page calls `GET /api/audit`, which re-verifies the whole chain (`verify_chain`) and shows "Record intact". A database trigger blocks `UPDATE` and `DELETE` on `audit.log`.
 
-## 6. Where to look when something breaks
+## 6. Expiry and the simulated business clock
+
+Because the data is simulated, expiry is **never** checked against the computer's wall clock (that would expire a fresh demo immediately). Instead, `infra/clock.py` defines one business clock:
+
+- **Default:** end of the latest `facts.our_price` date (`23:59:59 UTC`). For the seeded world ending `2026-11-29`, recommendations emitted with a 7-day TTL expire at `2026-12-06T23:59:00Z` and remain valid in a fresh demo.
+- **Test override:** `BUSINESS_CLOCK_OVERRIDE` (ISO-8601 date or datetime) is read from settings for automated tests only and is not set in `.env`.
+- **On approve/reject (`api/repo.py`):** If a `PENDING` item is at or past `expires_at`, the transaction updates `status = 'EXPIRED'` and appends one `RECOMMENDATION_EXPIRED` audit row, **commits** cleanly when the `with engine.begin()` block exits, and only **then** raises `Conflict` so FastAPI returns HTTP `409`. A repeat attempt sees `status = 'EXPIRED'` and returns `409` without adding a second audit row.
+- **On agent start (`agents/competitive/graph.py`):** `gather_node` calls `expire_stale()` before gathering data, so stale `PENDING` items are expired even when a run finds no new gaps.
+
+## 7. Where to look when something breaks
 
 | Symptom | Look at |
 |---|---|

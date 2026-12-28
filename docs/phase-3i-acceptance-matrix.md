@@ -1,0 +1,52 @@
+# Phase 3-I Acceptance Matrix
+
+Reconciliation of Phase 3-R/3-R2 acceptance items (`A01`–`A20`) and Phase 3-I integration/stabilization items (`I01`–`I12`).
+
+Status taxonomy: `PASS_VERIFIED` · `PASS_WITH_DOCUMENTED_LIMITATION` · `PARTIALLY_IMPLEMENTED` · `BLOCKED_EXTERNAL_VALIDATION` · `BLOCKED_FRONTEND_DEPENDENCY` · `FAIL_REPRODUCED` · `NOT_APPLICABLE`.
+
+## Integration & Stabilization Items (`I01`–`I12`)
+
+| ID | Requirement | Source Reference(s) | Executable Evidence | Status | Remaining Limitation / Note |
+|---|---|---|---|---|---|
+| `I01` | Commercial agent provenance semantic integrity (`LINKED`/`NOT_LINKED`, `AVAILABLE`/`MISSING`/`STALE`/`MALFORMED`/`NOT_SNAPSHOTTED`, `CONSUMED`/`NOT_CONSUMED`, `INFLUENTIAL`/`NO_MEASURABLE_DELTA`/`INDETERMINATE`/`NOT_ASSESSED`) | `contracts/commercial_decisions.py`, `engines/commercial_provenance.py`, `agents/commercial/graph.py` | `tests/unit/test_phase6b_commercial_provenance.py`, Mode A JSON (`competitive=INFLUENTIAL`, `inventory=NOT_CONSUMED/NOT_ASSESSED`, `commodity=NO_MEASURABLE_DELTA`) | `PASS_VERIFIED` | None — no arbitrary contribution percentages or invented rankings |
+| `I02` | Historical v1 provenance compatibility (no mutable live lookups) | `engines/commercial_provenance.py` (`normalize_agent_contributions_from_row`) | `tests/unit/test_phase6b_commercial_provenance.py`, `018->019` upgrade verification (`uc4_3i_upgrade`) | `PASS_VERIFIED` | Missing historical fields remain explicitly listed in `missing_fields` |
+| `I03` | Distinct commodity identifiers (`commodity.cost_estimate.estimate_id` vs `commodity.recommendation.recommendation_id`) | `agents/commercial/consumer.py`, `agents/commercial/data.py`, `engines/commercial_provenance.py` | `tests/integration/test_phase6b_commercial_provenance_db.py` (`commodity_ref_id == est_id != comm_rec_id`) | `PASS_VERIFIED` | `commodity.recommendation` carried strictly in `secondary_source_record` with `consumption_status=NOT_CONSUMED` |
+| `I04` | Commercial evidence integrity & fingerprint invalidation | `agents/commercial/data.py`, `agents/commercial/graph.py`, `engines/commercial_decision.py` | `test_phase6b_*`, Mode A & B stale checks (`STALE_FORECAST_RUN`, `STALE_TRANSFER_ETA`, `STALE_TRANSFER_PLAN`) | `PASS_VERIFIED` | None |
+| `I05` | Migration 019 immutability on `commercial.recommendation` | `db/migrations/019_commercial_provenance_immutability.sql` | `uc4_3i_upgrade` checks: blocks updates to `evidence_snapshot`, `alternatives`, `commodity_ref_id`, `revenue_impact_vs_hold`, `content_checksum`, `evidence_fingerprint`, `DELETE`, invalid status, and terminal status reversal; allows `PENDING -> APPROVED/REJECTED/SUPERSEDED`; post-restore delete blocked | `PASS_WITH_DOCUMENTED_LIMITATION` | Row-level `BEFORE UPDATE OR DELETE` trigger matches `audit.log` and `commodity.market_quote`; no `BEFORE TRUNCATE` statement trigger (unlike `inventory.*` and `events.*`). Consider adding `BEFORE TRUNCATE` in a future forward migration (`020+`) if required by policy. |
+| `I06` | API backward compatibility (`provenance_schema_version`, `agent_contributions`, malformed JSON safety) | `api/main.py`, `api/repo.py` | `tests/unit/test_phase5d_malformed_recommendation_json.py`, `test_phase6b_commercial_provenance_db.py`, HTTP GET detail checks (`200 OK`) | `PASS_VERIFIED` | Malformed JSONB fails closed with reason codes instead of HTTP 500 |
+| `I07` | TCS architectural boundary compliance (pure engines, no LLM pricing, no agent-to-agent imports, outbox coordination) | `engines/commercial_provenance.py`, `agents/*`, architecture tests | Full pytest suite (`416 passed, 0 failed`), physical immutability hashes unchanged, `DISABLED_NO_COMMERCIAL_ACTION_EXECUTED` | `PASS_VERIFIED` | None |
+| `I08` | Pandas copy-on-write read-only Ridge feature-array correction (`copy=True` in both fit and predict) | `engines/forecasting/regression.py`, `tests/unit/test_ridge_float_frame.py` | Reproduced `ValueError: assignment destination is read-only` on unpatched `15e53e2`; `13 passed` focused tests (`test_phase2c_forecasting.py` + `test_ridge_float_frame.py`); full suite `416 passed` | `PASS_VERIFIED` | None |
+| `I09` | Real-world FreshRetailNet-50K pilot reproducibility (pinned SHA-256, DuckDB 2.0.1 isolated) | `docs/adr-real-data-and-training-foundation.md`, external `UC4_FreshRetail_pilot.py` | Exact profile match (`4,500,000` rows, `50,000` series, `0` dup keys); macro WAPE: Seasonal Naive `0.4125929127`, Prev-week Mean `0.3524468052`, Direct Ridge `0.3500785017` (matches reference to `<1e-15`) | `PASS_WITH_DOCUMENTED_LIMITATION` | Exploratory normalized/censored sales only; Direct Ridge gain (`0.67%`) is below `1.0%` simplicity rule — Previous-week Mean retained. Not commercially validated. |
+| `I10` | Parallel branch ownership & safe fast-forward integration | `docs/parallel-development-workflow.md` | Fast-forward `af5280d -> 15e53e2` preserved all 6 Indrani commits; `origin/Indrani/mvp1`, `origin/main`, `origin/arunima/mvp-v1` untouched | `PASS_VERIFIED` | Indrani should merge `origin/Promothesh/mvp1` back into `Indrani/mvp1` via reviewed merge commit to pick up Ridge fix and CI trigger |
+| `I11` | Frontend branch CI configuration (`Indrani/mvp1` added to push triggers) | `.github/workflows/ci.yml` | Updated push triggers + `timeout-minutes` + `pip check` + `test_ridge_float_frame.py`; minimal `contents: read` preserved | `PASS_VERIFIED` | Takes effect on `Indrani/mvp1` pushes only after Indrani merges `Promothesh/mvp1` |
+| `I12` | Protected file (`docs/assumptions.md`) & Git history preservation | `docs/assumptions.md` | SHA-256 verified before and after integration (`62923D34C62B860378A7385D9C40165D616F0B1B199B716D0D3A742D6F1B9FB4`); kept unstaged and excluded from archives | `PASS_VERIFIED` | None |
+
+## Reconciled Earlier Acceptance Items (`A01`–`A20`)
+
+| ID | Topic | Phase 3-I Status | Evidence / Open Limitation |
+|---|---|---|---|
+| `A01` | Competitive baseline (`8 HOLD, 2 MATCH, 0 BEAT`, `2026-11-29`) & zero-halo (`10 HOLD`) | `PASS_VERIFIED` | `scripts.sensitivity --as-of 2026-11-29` output to external evidence dir (`SNK-004`, `SNK-006` flip; `OIL-006` remains at `4.85% < 6.0%`) |
+| `A02` | Deterministic financial oracle (`HOLD=200`, `MATCH=150`, `HOLD_WITH_TRANSFER=395`, `MATCH_WITH_TRANSFER=295`, gain `+195.00`) | `PASS_VERIFIED` | Reproduced via `engines/commercial_decision.py` (`Decimal`) |
+| `A03` | Inventory temporal integrity & transfer conservation | `PASS_VERIFIED` | Covered by full pytest suite (`416 passed`) |
+| `A04` | Event outbox, idempotency, replay & lease fencing | `PASS_VERIFIED` | Covered by full pytest suite + Mode A/B worker passes (`4 -> 7 -> 0`, `0` dead-letter) |
+| `A05` | 25 individual commodity scenarios (`COM-S0`–`COM-S24`) | `PARTIALLY_IMPLEMENTED` | Covered historically in Phase 3-R2 (`phase-3r2-final-acceptance-register.md`); not individually re-exported in Phase 3-I run |
+| `A06` | Forecasting engines, metrics & uncertainty | `PASS_VERIFIED` | `test_phase2c_forecasting.py` + `test_ridge_float_frame.py` (`13 passed`) + FreshRetailNet pilot |
+| `A07` | Mode A seeded connected 4-agent pipeline | `PASS_VERIFIED` | `run_connected_four_agent_acceptance`: all 3 specialists linked, v2 provenance, HTTP 200/403/409 |
+| `A08` | Five distinct connected commercial business scenarios | `PARTIALLY_IMPLEMENTED` | Mode A & Mode B executed in Phase 3-I; full 5-scenario business expansion remains open |
+| `A09` | Mode B genuine facts-driven 4-agent pipeline | `PASS_VERIFIED` | `run_facts_driven_four_agent_acceptance` on clean `uc4_3i_mode_b`: real Competitive graph emitted `10`, workers succeeded, loopback approve `200`, stale `409` |
+| `A10` | Migrations `001`–`019`, `018->019` upgrade & idempotency | `PASS_VERIFIED` | Disposable PG 16.16 (`uc4_3i_dev`, `uc4_3i_upgrade`), repeat returns `[]` |
+| `A11` | Export/restore & hash-chained audit verification | `PASS_VERIFIED` | `pg_dump`/`psql` into `uc4_3i_restore`: `54/54` table hashes match, `audit.verify_chain()` valid, delete trigger active |
+| `A12` | Physical immutability & execution disabled | `PASS_VERIFIED` | Before/after hashes identical on `facts.stock_snapshot`, `facts.our_price`, `commodity.supplier_contract`; `DISABLED_NO_COMMERCIAL_ACTION_EXECUTED` |
+| `A13` | Formal performance & load targets | `PARTIALLY_IMPLEMENTED` | Historical laptop benchmark only; sustained load/concurrency SLA testing remains open |
+| `A14` | Authorization, RBAC, checksum, 422 ack & concurrency | `PASS_VERIFIED` | HTTP checks: deny `403`, viewer `403`, manager-on-escalation `403`, director-on-escalation `200`, malformed `422`, missing `acknowledge_unvalidated_assumptions` `422`, wrong checksum `409`, duplicate `409`, concurrent `[200, 409]` |
+| `A15` | Branch & statement coverage (95% stretch target) | `PARTIALLY_IMPLEMENTED` | Statement `92.71%` (`8157/8798`), branch `82.74%` (`2325/2810`), combined `90.30%`; below 95% branch stretch target |
+| `A16` | Dependency hygiene & prompt template availability | `PASS_VERIFIED` | `pip check` clean; `prompts/competitive_explain_v1.md` present and tested; DuckDB 2.0.1 kept strictly outside project deps |
+| `A17` | Complete positive API acceptance with valid IDs (all 50 routes) | `PARTIALLY_IMPLEMENTED` | `40/42` GET routes verified `200 OK` against live disposable DB + core commercial POST matrix verified; `/api/inventory-risks/{id}` and `/api/replenishment-estimates/{id}` had no seeded rows in `uc4_3i_dev`, and specialist POST approve/reject endpoints were exercised in pytest rather than in the standalone matrix |
+| `A18` | Actual supplier, retailer & commercial calibration | `BLOCKED_EXTERNAL_VALIDATION` | Synthetic assumptions (`CA-*`) and exploratory normalized sales only; real retailer data/contracts required |
+| `A19` | Formal stakeholder & executive acceptance | `BLOCKED_EXTERNAL_VALIDATION` | External TCS/sponsor sign-off not yet performed |
+| `A20` | Complete frontend & live browser acceptance | `BLOCKED_FRONTEND_DEPENDENCY` | `npm ci`, `tsc --noEmit`, `vite build` pass (Node `v24.20.0`, CI Node `22`); live browser E2E walkthrough and `UI-02`–`UI-10` remain open (`docs/frontend-integration-handoff.md`) |
+
+## Summary Count
+
+- Implemented agents: **4 of 6** (Competitive, Inventory Allocation, Commodity Intelligence, Commercial Decision). Upcoming: Promotion Optimization, Customer Intent.
+- Production authorization: **NOT GRANTED** (MVP remains strictly human-approved with physical execution disabled).

@@ -6,19 +6,28 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from agents.competitive.graph import run
-from api.main import create_app
+from api.main import create_app, get_principal
+from infra.auth import Principal
 from infra.db import get_engine
 
 pytestmark = pytest.mark.integration
 AS_OF = date(2026, 11, 29)
+TEST_PRINCIPAL = Principal(
+    actor_id="simulated:test.pricing.manager",
+    role="pricing_manager",
+    allowed_categories=None,
+    simulated=True,
+)
 
 
 @pytest.fixture(scope="module")
 def client(seeded_db):
     with get_engine(seeded_db).begin() as conn:
-        conn.execute(text("TRUNCATE decisions.approval, recs.recommendation CASCADE"))
+        conn.execute(text("TRUNCATE recs.revision_conflict, decisions.approval, recs.recommendation CASCADE"))
     run(AS_OF, db_url=seeded_db, llm=None)
-    return TestClient(create_app(seeded_db))
+    app = create_app(seeded_db)
+    app.dependency_overrides[get_principal] = lambda: TEST_PRINCIPAL
+    return TestClient(app)
 
 
 def _pending(client):
@@ -55,11 +64,14 @@ def test_reason_is_required(client):
 
 def test_approve_writes_approval_and_audit_atomically(client, seeded_db):
     rec = _pending(client)[0]
-    shown = client.get(f"/api/recommendations/{rec['id']}").json()["shown_checksum"]
+    detail = client.get(f"/api/recommendations/{rec['id']}").json()
+    shown = detail["shown_checksum"]
     r = client.post(f"/api/recommendations/{rec['id']}/approve",
                     json={"reason": "Gap is persistent, margin ok", "actor": "test.manager",
-                          "shown_checksum": shown})
+                          "shown_checksum": shown,
+                          "acknowledge_unvalidated_assumptions": bool(detail.get("requires_risk_ack"))})
     assert r.status_code == 200 and r.json()["status"] == "APPROVED"
+    assert r.json()["message"] == "Decision recorded. No store price changed."
     with get_engine(seeded_db).connect() as conn:
         appr = conn.execute(text("SELECT outcome, actor, shown_checksum FROM decisions.approval "
                                  "WHERE recommendation_id = :id"), {"id": rec["id"]}).one()
@@ -67,6 +79,8 @@ def test_approve_writes_approval_and_audit_atomically(client, seeded_db):
                                       "AND action = 'RECOMMENDATION_APPROVED'"),
                                  {"s": f"recommendation:{rec['id']}"}).one()
     assert appr.outcome == "APPROVED" and appr.shown_checksum == shown
+    # Server ignores client actor spoofing and uses server-side principal
+    assert appr.actor == TEST_PRINCIPAL.actor_id
     assert audit_row.hash == r.json()["audit_hash"] and audit_row.payload["reason"] == "Gap is persistent, margin ok"
     # second decision on the same recommendation is refused
     again = client.post(f"/api/recommendations/{rec['id']}/reject", json={"reason": "changed my mind"})
@@ -86,8 +100,9 @@ def test_stale_checksum_is_refused_and_nothing_written(client, seeded_db):
 
 def test_reject_then_audit_chain_still_valid(client):
     rid = _pending(client)[0]["id"]
+    shown = client.get(f"/api/recommendations/{rid}").json()["shown_checksum"]
     assert client.post(f"/api/recommendations/{rid}/reject",
-                       json={"reason": "Promo ends Friday"}).json()["status"] == "REJECTED"
+                       json={"reason": "Promo ends Friday", "shown_checksum": shown}).json()["status"] == "REJECTED"
     body = client.get("/api/audit", params={"subject": f"recommendation:{rid}"}).json()
     assert body["chain"]["valid"] is True
     assert [i["action"] for i in body["items"]] == ["RECOMMENDATION_REJECTED", "RECOMMENDATION_CREATED"]

@@ -87,3 +87,17 @@ def test_agent_works_with_llm_forced_off(seeded_db):
         conn.execute(text("TRUNCATE recs.recommendation CASCADE"))
     final = run(AS_OF, db_url=seeded_db, llm=None)
     assert final["emitted"] and {r.narrative_source.value for r in final["recommendations"]} == {"template"}
+
+
+def test_baseline_split_versions_and_halo_dependence_flag(first_run):
+    recs = first_run["recommendations"]
+    assert len(recs) == 10
+    by_opt = {}
+    for r in recs:
+        opt = r.proposal["recommended_option"]
+        by_opt[opt] = by_opt.get(opt, 0) + 1
+        assert "engines.competitive@1.1.0" in r.model_versions
+        assert "policy.competitive@1.1.0" in r.model_versions
+    assert by_opt == {"HOLD": 8, "MATCH": 2}
+    flagged = {r.scope["sku"] for r in recs if r.proposal["depends_on_unvalidated_assumption"]}
+    assert flagged == {"SNK-004", "SNK-006"}

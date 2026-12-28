@@ -1,0 +1,122 @@
+{
+  "protocol_id": "uc4-frn-frozen-eval",
+  "protocol_version": "1.0.0",
+  "status": "FROZEN_PENDING_HOLDOUT_AUTHORIZATION",
+  "operating_mode": "REAL_DATA_RESEARCH",
+  "real_holdout_evaluation_enabled": false,
+  "is_production_eligible": false,
+  "promotion_status": "RESEARCH_ONLY_NOT_PROMOTED",
+  "dataset": {
+    "publisher": "Dingdong-Inc",
+    "dataset_id": "FreshRetailNet-50K",
+    "license": "CC BY 4.0",
+    "training_revision": "c374e85975c82816c495acfa904cc55ab14a47d3",
+    "training_file": "train.parquet",
+    "training_bytes": 106436287,
+    "training_sha256": "6706832db892bbae4969c19d87e07975d2543d2ba7d7d4756360654785de5a3d",
+    "series_count": 50000,
+    "training_days": 90,
+    "training_date_start": "2024-03-28",
+    "training_date_end": "2024-06-25",
+    "target_column": "sale_amount",
+    "stockout_column": "stock_hour6_22_cnt",
+    "entity_key_columns": ["store_id", "product_id"],
+    "date_column": "dt",
+    "target_semantics": "normalized observed sales including stockout-flagged periods (NOT physical units, NOT latent demand)"
+  },
+  "forecast_specification": {
+    "horizons_days": [1, 2, 3, 4, 5, 6, 7],
+    "horizon_type": "direct_multi_horizon_from_single_frozen_origin",
+    "min_history_days": 28,
+    "development_expanding_folds_train_days": [62, 69, 76, 83],
+    "evaluation_window_days": 7,
+    "rehearsal_origin_train_days": 83,
+    "numerical_precision": "float64",
+    "non_negativity_clip": true
+  },
+  "feature_definitions": {
+    "lags": [1, 2, 3, 7, 14, 21, 28],
+    "rolling_means": [7, 14, 28],
+    "base_features_ordered": [
+      "lag_1", "lag_2", "lag_3", "lag_7", "lag_14", "lag_21", "lag_28",
+      "rolling_mean_7", "rolling_mean_14", "rolling_mean_28"
+    ],
+    "stockout_extra_features_ordered": [
+      "stockout_flag_lag_1",
+      "stockout_hrs_lag_1",
+      "stockout_hrs_mean_7",
+      "stockout_freq_28d"
+    ],
+    "forbidden_future_predictors": [
+      "future_sale_amount",
+      "future_stock_hour6_22_cnt",
+      "future_discount",
+      "future_activity_flag",
+      "future_precpt",
+      "future_avg_temperature",
+      "future_avg_humidity",
+      "future_avg_wind_level"
+    ],
+    "standardization": "training_only_two_pass_chan_mean_std_zero_variance_mapped_to_0",
+    "missing_data_treatment": "strict_reject_non_finite_or_missing_required_features_no_future_imputation",
+    "zero_demand_handling": "retained_as_valid_observed_zero_no_mape_used",
+    "stockout_treatment": {
+      "ridge_direct": "all_training_targets_included_no_stockout_features",
+      "ridge_stockout_hist": "all_training_targets_included_lagged_stockout_features_only_le_origin",
+      "ridge_avail_only": "trained_only_on_targets_with_stock_hour6_22_cnt_eq_0_no_stockout_features"
+    }
+  },
+  "candidates": [
+    {"id": "seasonal_naive", "version": "frn-benchmark@2.0.1", "complexity_rank": 2, "params": {"season_days": 7}, "feature_set": "history_sales_only"},
+    {"id": "last_week_mean", "version": "frn-benchmark@2.0.1", "complexity_rank": 2, "params": {"window_days": 7}, "feature_set": "history_sales_only"},
+    {"id": "ses", "version": "frn-benchmark@2.0.1", "complexity_rank": 4, "params": {"alpha": 0.2}, "feature_set": "history_sales_only"},
+    {"id": "sba", "version": "frn-benchmark@2.0.1", "complexity_rank": 4, "params": {"alpha": 0.15}, "feature_set": "history_sales_only"},
+    {"id": "ridge_direct", "version": "frn-benchmark@2.0.1", "complexity_rank": 7, "params": {"alpha": 10.0, "solver": "streaming_householder_qr"}, "feature_set": "base_features_ordered"},
+    {"id": "ridge_stockout_hist", "version": "frn-benchmark@2.0.1", "complexity_rank": 8, "params": {"alpha": 10.0, "solver": "streaming_householder_qr", "include_stockout": true}, "feature_set": "base_plus_stockout_extra_ordered"},
+    {"id": "ridge_avail_only", "version": "frn-benchmark@2.0.1", "complexity_rank": 7, "params": {"alpha": 10.0, "solver": "streaming_householder_qr", "avail_only_targets": true}, "feature_set": "base_features_ordered"}
+  ],
+  "model_roles": {
+    "primary_development_selected": "ses",
+    "primary_ml_challenger": "ridge_stockout_hist",
+    "reference_baseline": "last_week_mean"
+  },
+  "selection_policy": {
+    "primary_metric": "daily_observed_sales_wape",
+    "secondary_diagnostics": [
+      "cumulative_weekly_wape",
+      "mae",
+      "rmse",
+      "signed_bias",
+      "stockout_stratified_wape",
+      "segment_level_performance",
+      "p10_p90_interval_coverage_width_pinball"
+    ],
+    "relative_simplicity_tolerance": 0.01,
+    "selector_function": "engines.forecasting.metrics.select_champion_model",
+    "zero_denominator_behavior": "explicit_none_with_undefined_reason_code",
+    "single_origin_holdout_rule": "report_single_origin_limitation_do_not_fabricate_multiple_folds",
+    "no_holdout_tuning": true
+  },
+  "bootstrap": {
+    "repetitions": 1000,
+    "random_seed": 42,
+    "primary_method": "paired_series_level_aligned_across_folds",
+    "secondary_sensitivity_method": "paired_store_cluster_bootstrap",
+    "interpretation": "empirical_resampling_frequencies_not_posterior_probabilities"
+  },
+  "interval_calibration": {
+    "models": ["last_week_mean", "ses", "ridge_stockout_hist"],
+    "quantiles": [0.10, 0.50, 0.90],
+    "method": "empirical_past_oos_residuals_additive_clipped_at_zero",
+    "weekly_rule": "direct_7day_total_oos_residuals_never_sum_daily_quantiles",
+    "leakage_rule": "residuals_must_strictly_precede_forecast_origin"
+  },
+  "implementation_sha256": {
+    "contracts/forecasting.py": "778c890098012427327c0f02340c49c4373a6c2035ee38256b9e8b88cd39a54d",
+    "contracts/research.py": "16d7f6f50f6c489e9f7b6f07d384f9e0f5d2c9064ef70e195c51615d13e1a396",
+    "engines/forecasting/metrics.py": "798e94cd71ec6bee2aed0c0f70643a5d268498a4f8001fcd4d8c12ea46446154",
+    "engines/forecasting/regression.py": "5dd8a0cb8c4ee7d91bb75647fc48e8e9aab98cfc815cacc849ca8453672ee3be",
+    "engines/research/parity.py": "d1f858966caf5b98c77c79c36a845bc85459f1d2b13458f864b3ea8a52dc1ce3",
+    "scripts/freshretail_benchmark.py": "55f2220856715337a3704aae185405489993c4410539b2123e4e78a22dcc3e66"
+  }
+}

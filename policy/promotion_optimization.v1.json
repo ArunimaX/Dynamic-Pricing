@@ -1,0 +1,86 @@
+{
+  "policy_version": "promotion_optimization@1.0.0",
+  "status": "PROVISIONAL_SYNTHETIC_MVP",
+  "owner": "Commercial Category Management (ASSUMPTION — requires retailer calibration)",
+  "validation_status": "UNVALIDATED_ASSUMPTION",
+  "assumptions": {
+    "PR-01_min_margin_pct": {
+      "value": "10.0",
+      "unit": "percent",
+      "classification": "ASSUMPTION",
+      "description": "Minimum promotional gross margin floor on effective price after cost (excluding unverified funding)."
+    },
+    "PR-02_max_discount_pct": {
+      "value": "30.0",
+      "unit": "percent",
+      "classification": "ASSUMPTION",
+      "description": "Maximum allowed temporary price reduction off regular retail price."
+    },
+    "PR-03_min_conservative_delta_gbp": {
+      "value": "0.00",
+      "unit": "GBP",
+      "classification": "ASSUMPTION",
+      "description": "Conservative incremental net contribution must be strictly greater than this hurdle to propose a promotion."
+    },
+    "PR-04_cooldown_days": {
+      "value": 14,
+      "unit": "days",
+      "classification": "ASSUMPTION",
+      "description": "Minimum gap in days between non-overlapping promotional campaigns on the same SKU and store scope."
+    },
+    "PR-05_allow_stacking_with_price_match": {
+      "value": false,
+      "unit": "boolean",
+      "classification": "ASSUMPTION",
+      "description": "Prevent stacking promotional discounts on top of competitive price matching unless explicitly permitted."
+    },
+    "PR-06_default_category_budget_gbp": {
+      "value": "500.00",
+      "unit": "GBP",
+      "classification": "ASSUMPTION",
+      "description": "Default category fixed-cost + markdown budget ceiling per planning cycle."
+    },
+    "PR-07_director_escalation_budget_gbp": {
+      "value": "100.00",
+      "unit": "GBP",
+      "classification": "ASSUMPTION",
+      "description": "Total promotional fixed cost or negative downside exposure exceeding this requires category director approval."
+    },
+    "PR-08_allowed_price_endings": {
+      "value": ["0.00", "0.25", "0.49", "0.50", "0.75", "0.99"],
+      "unit": "gbp_fractional_ending",
+      "classification": "ASSUMPTION",
+      "description": "Allowed retail price endings for rounded promotional price points."
+    },
+    "PR-09_min_history_days": {
+      "value": 28,
+      "unit": "days",
+      "classification": "ASSUMPTION",
+      "description": "Minimum historical observations required for a historical-performance evidence claim."
+    },
+    "PR-10_max_candidates_exact_solver": {
+      "value": 12,
+      "unit": "candidates",
+      "classification": "ASSUMPTION",
+      "description": "Portfolio size threshold above which deterministic greedy feasible fallback is used instead of exact enumeration."
+    },
+    "PR-11_discount_grid_pct": {
+      "value": ["5.0", "10.0", "15.0", "20.0"],
+      "unit": "percent",
+      "classification": "ASSUMPTION",
+      "description": "Bounded promotional discount percentages enumerated by the optimizer."
+    },
+    "PR-12_duration_grid_days": {
+      "value": [7, 14],
+      "unit": "days",
+      "classification": "ASSUMPTION",
+      "description": "Bounded promotional campaign durations enumerated by the optimizer."
+    },
+    "PR-13_business_timezone": {
+      "value": "Europe/London",
+      "unit": "iana_timezone",
+      "classification": "ASSUMPTION",
+      "description": "Authoritative retail business timezone for half-open campaign calendar windows."
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "version": "demand_features@1.0.0",
+  "lags": [1, 2, 3, 7, 14, 21, 28],
+  "rolling_windows": [3, 7, 14, 28],
+  "horizons": [1, 7, 14, 28],
+  "std_ddof": 1,
+  "min_history_days": 28,
+  "knowledge_cutoff_convention": "ASSUMPTION: end-of-day business_date facts assumed available at end of business_date T because historical ingestion timestamps are absent from v1 facts tables.",
+  "assumptions": [
+    "ASSUMPTION: Zero closing stock with positive sales is classified POTENTIALLY_CENSORED, never CONFIRMED_CENSORED without intraday or truth evidence.",
+    "ASSUMPTION: Positive closing stock does not prove uninterrupted intraday availability.",
+    "ASSUMPTION: Extended 730-day evaluation world parameters are synthetic engineering assumptions, not real-retailer calibrations."
+  ]
+}
