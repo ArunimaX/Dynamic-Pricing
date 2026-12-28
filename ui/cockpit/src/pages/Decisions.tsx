@@ -33,15 +33,27 @@ import {
   statusPillClasses,
 } from "../components/provenance";
 import { formatDecimal } from "../format";
+import {
+  deriveWritePermissions,
+  FAIL_CLOSED_IDENTITY_STATE,
+  type IdentityState,
+} from "../lib/identityState";
+import {
+  buildCommercialListQuery,
+  computePaginationMeta,
+  DEFAULT_PAGE_SIZE,
+  filterLoadedPageItems,
+  isClientPageFilteringActive,
+  PAGE_SIZE_OPTIONS,
+  type QueueCommodityFilter,
+  type QueueSearchMode,
+  type QueueStatusFilter,
+} from "../lib/queuePagination";
+import { deriveSummaryViewState } from "../lib/summaryState";
 import { useApi } from "../useApi";
 
-type StatusFilter = "all" | "pending" | "decided";
-type CommodityFilter = "all" | "linked" | "none";
-
-function sumCounts(byStatus: Record<string, number> | undefined): number {
-  if (!byStatus) return 0;
-  return Object.values(byStatus).reduce((acc, n) => acc + (Number.isFinite(n) ? n : 0), 0);
-}
+type StatusFilter = QueueStatusFilter;
+type CommodityFilter = QueueCommodityFilter;
 
 function formatError(err: unknown): string {
   if (err instanceof ApiError) {
@@ -83,6 +95,8 @@ function getReconMetrics(
 
 export interface DecisionsProps {
   principal?: PrincipalInfo | null;
+  identityState?: IdentityState;
+  onIdentityInvalidated?: () => void;
   selectedId?: string | null;
 }
 
@@ -92,16 +106,55 @@ export interface DecisionsProps {
  * - `#/decisions/<id>`: Comprehensive Stock, Commodity, Competitive, Provenance & Reasoning breakdown.
  * The Commercial Decision Agent remains the single user-facing decision authority.
  */
-export function Decisions({ principal, selectedId: routeSelectedId = null }: DecisionsProps) {
+export function Decisions({
+  principal,
+  identityState = FAIL_CLOSED_IDENTITY_STATE,
+  onIdentityInvalidated,
+  selectedId: routeSelectedId = null,
+}: DecisionsProps) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [commodityFilter, setCommodityFilter] = useState<CommodityFilter>("all");
+  const [searchMode, setSearchMode] = useState<QueueSearchMode>("page");
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [selectedId, setSelectedId] = useState<string | null>(routeSelectedId);
 
   const isFullDetailMode = Boolean(routeSelectedId);
 
+  // Debounce search input so rapid typing does not spam API requests.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  // Reset pagination to page 1 whenever filters, search mode, debounced query, or page size change.
+  const effectiveServerSearch = searchMode === "sku_server" ? debouncedSearch.trim() : "";
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, commodityFilter, searchMode, effectiveServerSearch, pageSize]);
+
+  const listQuery = useMemo(
+    () =>
+      buildCommercialListQuery({
+        page,
+        pageSize,
+        statusFilter,
+        searchMode,
+        searchQuery: debouncedSearch,
+      }),
+    [page, pageSize, statusFilter, searchMode, debouncedSearch],
+  );
+
   const commSummary = useApi(() => api.commercial.summary(), [], 15_000);
-  const commList = useApi(() => api.commercial.recommendations(), [], 15_000);
+  const commList = useApi(
+    () => api.commercial.recommendations(listQuery),
+    [listQuery.limit, listQuery.offset, listQuery.status ?? "", listQuery.sku ?? ""],
+    15_000,
+  );
 
   useEffect(() => {
     if (routeSelectedId) {
@@ -109,23 +162,56 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
     }
   }, [routeSelectedId]);
 
-  const enrichedItems = useMemo(() => {
-    const all = commList.data?.items ?? [];
-    return all.map((rec) => ({
-      rec,
-      commodity: getCommoditySummary(rec),
-    }));
-  }, [commList.data]);
+  const summaryState = useMemo(
+    () =>
+      deriveSummaryViewState({
+        loading: commSummary.loading,
+        rawData: commSummary.data,
+        error: commSummary.error,
+        errorKind: commSummary.errorKind,
+        listError: commList.error,
+      }),
+    [commSummary.loading, commSummary.data, commSummary.error, commSummary.errorKind, commList.error],
+  );
 
-  const items = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return enrichedItems.filter(({ rec, commodity }) => {
-      if (statusFilter === "pending" && rec.status !== "PENDING") return false;
-      if (statusFilter === "decided" && rec.status === "PENDING") return false;
-      if (commodityFilter === "linked" && !commodity.hasEstimate && !commodity.hasSecondaryRec) return false;
-      if (commodityFilter === "none" && (commodity.hasEstimate || commodity.hasSecondaryRec)) return false;
-      if (q) {
-        const hay = [
+  const rawPageItems = commList.data?.items ?? [];
+
+  // Only pass a known total when the backend summary validly and freshly covers the exact server filter.
+  const knownTotal: number | null = useMemo(() => {
+    if (summaryState.status === "loading" || summaryState.status === "unavailable" || summaryState.isStale) return null;
+    if (effectiveServerSearch.length > 0) return null;
+    if (statusFilter === "all") return summaryState.metrics.total;
+    if (statusFilter === "pending") return summaryState.metrics.pending;
+    return null;
+  }, [summaryState, effectiveServerSearch, statusFilter]);
+
+  const pagination = useMemo(
+    () =>
+      computePaginationMeta({
+        page,
+        pageSize,
+        itemCount: rawPageItems.length,
+        knownTotal,
+      }),
+    [page, pageSize, rawPageItems.length, knownTotal],
+  );
+
+  const clientFilteringActive = isClientPageFilteringActive({
+    statusFilter,
+    commodityFilter,
+    searchMode,
+    searchQuery: debouncedSearch,
+  });
+
+  const enrichedItems = useMemo(() => {
+    return rawPageItems.map((rec) => {
+      const commodity = getCommoditySummary(rec);
+      return {
+        rec,
+        commodity,
+        status: rec.status,
+        hasCommodity: commodity.hasEstimate || commodity.hasSecondaryRec,
+        searchText: [
           rec.sku,
           rec.category,
           rec.recommendation_id,
@@ -133,14 +219,23 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
           commodity.commodityId ?? "",
           commodity.estimateId ?? "",
           commodity.secondaryRecId ?? "",
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+        ].join(" "),
+      };
     });
-  }, [enrichedItems, statusFilter, commodityFilter, searchQuery]);
+  }, [rawPageItems]);
+
+  const items = useMemo(() => {
+    const filtered = filterLoadedPageItems(enrichedItems, {
+      statusFilter,
+      commodityFilter,
+      searchMode,
+      searchQuery: debouncedSearch,
+    });
+    return filtered.map((rec) => ({
+      rec,
+      commodity: getCommoditySummary(rec),
+    }));
+  }, [enrichedItems, statusFilter, commodityFilter, searchMode, debouncedSearch]);
 
   useEffect(() => {
     if (routeSelectedId) return;
@@ -151,16 +246,28 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
     }
   }, [items, selectedId, routeSelectedId]);
 
-  const totalCount = sumCounts(commSummary.data?.by_status);
-  const pendingCount = commSummary.data?.by_status?.PENDING ?? 0;
-  const approvedCount = commSummary.data?.by_status?.APPROVED ?? 0;
-  const escalatedCount = commSummary.data?.pending_escalations ?? 0;
+  const formatMetricValue = (v: number | null): string => {
+    if (summaryState.status === "loading") return "…";
+    if (v === null) return "—";
+    return String(v);
+  };
+
   const dataClass = commList.data?.data_classification ?? commSummary.data?.data_classification ?? null;
   const execStatus = commSummary.data?.execution_status;
 
   const reloadAll = () => {
     commList.reload();
-    commSummary.reload(true);
+    commSummary.reload(false);
+  };
+
+  const handlePrevPage = () => {
+    if (commList.loading || !pagination.hasPrev) return;
+    setPage((p) => Math.max(1, p - 1));
+  };
+
+  const handleNextPage = () => {
+    if (commList.loading || !pagination.hasNext) return;
+    setPage((p) => p + 1);
   };
 
   // Full decision breakdown mode: #/decisions/<recommendation-id>
@@ -168,12 +275,18 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
     return (
       <div className="flex w-full min-w-0 flex-col gap-[18px]">
         <div className="flex flex-col gap-[10px] sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-[10px]">
+          <div className="flex flex-wrap items-center gap-[8px]">
             <a
               href="#/decisions"
               className="inline-flex items-center rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[12px] py-[7px] text-[12px] font-semibold text-[#293d9e] no-underline hover:bg-[#f2f4ff]"
             >
               ← Back to decisions overview
+            </a>
+            <a
+              href="#/todo"
+              className="inline-flex items-center rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[12px] py-[7px] text-[12px] font-semibold text-[#536075] no-underline hover:bg-[#f7f9fc]"
+            >
+              To do list
             </a>
             <span className="font-mono text-[11px] text-[#68748a]">
               {routeSelectedId}
@@ -187,6 +300,8 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
         <FullCommercialAnalysis
           id={routeSelectedId}
           principal={principal}
+          identityState={identityState}
+          onIdentityInvalidated={onIdentityInvalidated}
           onChanged={reloadAll}
         />
       </div>
@@ -211,37 +326,101 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
         </div>
       </div>
 
+      {/* Explicit summary status banner (UI-03: never disguise failure/partial/stale as 0) */}
+      {(summaryState.message || summaryState.isStale) && (
+        <div
+          role={summaryState.status === "unavailable" ? "alert" : "status"}
+          className={`flex flex-wrap items-center justify-between gap-[10px] rounded-[10px] border border-solid px-[14px] py-[10px] text-[12px] leading-[18px] ${
+            summaryState.status === "unavailable"
+              ? "border-[#ebcdd3] bg-[#fdf2f4] text-[#a13447]"
+              : summaryState.status === "partial" || summaryState.isStale
+                ? "border-[#f2d39c] bg-[#fff2da] text-[#805118]"
+                : summaryState.status === "empty_zero"
+                  ? "border-[#e2e7f0] bg-[#f7f9fc] text-[#536075]"
+                  : "border-[#e2e7f0] bg-white text-[#536075]"
+          }`}
+        >
+          <div className="flex flex-col gap-[2px]">
+            <span className="font-semibold">{summaryState.message}</span>
+            {summaryState.errorMessage && (
+              <span className="text-[11px]">{summaryState.errorMessage}</span>
+            )}
+          </div>
+          {(summaryState.status === "unavailable" || summaryState.status === "partial" || summaryState.isStale) && (
+            <button
+              type="button"
+              onClick={reloadAll}
+              className="cursor-pointer rounded-[6px] border border-solid border-current/30 bg-white px-[10px] py-[4px] text-[11px] font-semibold hover:bg-[#f7f9fc]"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Commercial KPI strip */}
       <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard
           label="Pending decisions"
-          value={commSummary.loading && !commSummary.data ? "…" : String(pendingCount)}
-          sub={commSummary.error ? `Error: ${commSummary.error}` : "Awaiting human review"}
+          value={formatMetricValue(summaryState.metrics.pending)}
+          sub={
+            summaryState.status === "loading"
+              ? "Loading decision summary…"
+              : summaryState.metrics.pending === null
+                ? "Unavailable"
+                : summaryState.metrics.pending === 0
+                  ? "No pending decisions."
+                  : summaryState.isStale
+                    ? "Previously loaded · refresh failed"
+                    : "Awaiting human review"
+          }
           classification={commSummary.data?.data_classification}
+          isStale={summaryState.isStale}
         />
         <SummaryCard
           label="Total consolidated"
-          value={commSummary.loading && !commSummary.data ? "…" : String(totalCount)}
-          sub="Commercial Decision Agent"
+          value={formatMetricValue(summaryState.metrics.total)}
+          sub={
+            summaryState.metrics.total === null
+              ? summaryState.status === "loading" ? "Loading…" : "Unavailable"
+              : summaryState.isStale
+                ? "Previously loaded · refresh failed"
+                : "Commercial Decision Agent"
+          }
           classification={commSummary.data?.data_classification}
+          isStale={summaryState.isStale}
         />
         <SummaryCard
           label="Pending escalations"
-          value={commSummary.loading && !commSummary.data ? "…" : String(escalatedCount)}
-          sub="Requires category_director"
+          value={formatMetricValue(summaryState.metrics.escalated)}
+          sub={
+            summaryState.metrics.escalated === null
+              ? summaryState.status === "loading" ? "Loading…" : "Unavailable"
+              : summaryState.isStale
+                ? "Previously loaded · refresh failed"
+                : "Requires category_director"
+          }
           classification={commSummary.data?.data_classification}
+          isStale={summaryState.isStale}
         />
         <SummaryCard
           label="Approved"
-          value={commSummary.loading && !commSummary.data ? "…" : String(approvedCount)}
-          sub="Execution disabled (human-only)"
+          value={formatMetricValue(summaryState.metrics.approved)}
+          sub={
+            summaryState.metrics.approved === null
+              ? summaryState.status === "loading" ? "Loading…" : "Unavailable"
+              : summaryState.isStale
+                ? "Previously loaded · refresh failed"
+                : "Execution disabled (human-only)"
+          }
           classification={commSummary.data?.data_classification}
+          isStale={summaryState.isStale}
         />
       </div>
 
       {/* Main two-column layout */}
       <div className="flex w-full min-w-0 flex-col gap-[18px] lg:flex-row lg:items-start">
-        {/* Left queue sidebar with SKU/commodity search & filters */}
+        {/* Left queue sidebar with SKU/commodity search & server-side pagination */}
         <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-[12px] border border-solid border-[#e2e7f0] bg-white lg:w-[292px]">
           <div className="flex flex-col gap-[10px] border-0 border-b border-solid border-[#e2e7f0] px-[14px] py-[15px]">
             <div className="flex flex-col gap-[2px]">
@@ -253,14 +432,53 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
               </p>
             </div>
 
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search SKU, commodity, or ID…"
-              aria-label="Search recommendations by SKU, commodity, or ID"
-              className="w-full rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[10px] py-[7px] font-sans text-[12px] text-[#171e31] placeholder:text-[#68748a] focus:border-[#3b4db6] focus:outline-none"
-            />
+            <div className="flex flex-col gap-[6px]">
+              <div className="flex gap-[4px]" role="group" aria-label="Search mode">
+                <button
+                  type="button"
+                  onClick={() => setSearchMode("page")}
+                  className={`flex-1 cursor-pointer rounded-[6px] border border-solid px-[6px] py-[3px] text-[10px] leading-[14px] transition-colors ${
+                    searchMode === "page"
+                      ? "border-[#3b4db6]/40 bg-[#e9edff] font-semibold text-[#293d9e]"
+                      : "border-[#e2e7f0] bg-white font-medium text-[#68748a] hover:bg-[#f7f9fc]"
+                  }`}
+                >
+                  Filter current page
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSearchMode("sku_server")}
+                  className={`flex-1 cursor-pointer rounded-[6px] border border-solid px-[6px] py-[3px] text-[10px] leading-[14px] transition-colors ${
+                    searchMode === "sku_server"
+                      ? "border-[#3b4db6]/40 bg-[#e9edff] font-semibold text-[#293d9e]"
+                      : "border-[#e2e7f0] bg-white font-medium text-[#68748a] hover:bg-[#f7f9fc]"
+                  }`}
+                >
+                  Exact SKU (server)
+                </button>
+              </div>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  searchMode === "sku_server"
+                    ? "Exact SKU across all pages (e.g. BEV-001)"
+                    : "Filter loaded page by SKU, commodity, ID…"
+                }
+                aria-label={
+                  searchMode === "sku_server"
+                    ? "Search recommendations by exact SKU across all pages"
+                    : "Filter loaded page by SKU, commodity, or ID"
+                }
+                className="w-full rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[10px] py-[7px] font-sans text-[12px] text-[#171e31] placeholder:text-[#68748a] focus:border-[#3b4db6] focus:outline-none"
+              />
+              <p className="text-[10px] leading-[14px] text-[#68748a]">
+                {searchMode === "sku_server"
+                  ? "Queries /api/commercial/recommendations?sku= across all pages (exact, case-sensitive)."
+                  : "Filters only the currently loaded server page. Backend does not support full-dataset substring or commodity search."}
+              </p>
+            </div>
 
             <div className="flex flex-wrap gap-[4px]" role="tablist" aria-label="Decision status filter">
               {(["all", "pending", "decided"] as StatusFilter[]).map((st) => {
@@ -314,7 +532,7 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
           <div className="flex flex-col gap-[7px] px-[10px] py-[12px]">
             <div className="flex items-center justify-between px-[6px]">
               <p className="text-[11px] font-semibold leading-[17px] tracking-[1.1px] text-[#68748a]">
-                {items.length} {items.length === 1 ? "ITEM" : "ITEMS"}
+                {items.length} {clientFilteringActive ? `OF ${rawPageItems.length} ON PAGE` : items.length === 1 ? "ITEM" : "ITEMS"}
               </p>
               <button
                 type="button"
@@ -325,6 +543,12 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
               </button>
             </div>
 
+            {clientFilteringActive && (
+              <p className="mx-[4px] rounded-[6px] border border-solid border-[#f2d39c] bg-[#fff2da]/70 px-[8px] py-[5px] text-[10px] leading-[14px] text-[#805118]">
+                Narrowing currently loaded page ({pagination.label}). Backend does not support server-side commodity, text, or multi-status filters.
+              </p>
+            )}
+
             {commList.loading && !commList.data && (
               <div className="flex flex-col gap-[6px] p-[4px]">
                 <div className="h-[64px] animate-pulse rounded-[8px] bg-[#f1f4f9]" />
@@ -334,14 +558,37 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
 
             {commList.error && (
               <div
-                className="rounded-[8px] border border-solid border-[#ebcdd3] bg-[#fdf2f4] p-[10px] text-[12px] leading-[17px] text-[#a13447]"
+                className="flex flex-col gap-[6px] rounded-[8px] border border-solid border-[#ebcdd3] bg-[#fdf2f4] p-[10px] text-[12px] leading-[17px] text-[#a13447]"
                 role="alert"
               >
-                <strong>Could not load commercial queue.</strong> {commList.error}
+                <span><strong>Could not load commercial queue.</strong> {commList.error}</span>
+                {commList.data && (
+                  <span className="text-[11px]">Showing previously loaded page. Refresh failed.</span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => commList.reload()}
+                  className="w-fit cursor-pointer rounded-[6px] border border-solid border-[#ebcdd3] bg-white px-[8px] py-[3px] text-[11px] font-semibold text-[#a13447]"
+                >
+                  Retry
+                </button>
               </div>
             )}
 
-            {!commList.loading && !commList.error && items.length === 0 && (
+            {!commList.loading && !commList.error && pagination.isEmptyFinalPage && (
+              <div className="flex flex-col gap-[8px] rounded-[8px] border border-dashed border-[#d5dceb] bg-[#f7f9fc] p-[12px] text-[12px] leading-[18px] text-[#536075]">
+                <span>No recommendations on page {pagination.page}.</span>
+                <button
+                  type="button"
+                  onClick={handlePrevPage}
+                  className="w-fit cursor-pointer rounded-[6px] border border-solid border-[#e2e7f0] bg-white px-[10px] py-[4px] text-[11px] font-semibold text-[#293d9e]"
+                >
+                  ← Return to previous page
+                </button>
+              </div>
+            )}
+
+            {!commList.loading && !commList.error && !pagination.isEmptyFinalPage && items.length === 0 && (
               <div className="rounded-[8px] border border-dashed border-[#d5dceb] bg-[#f7f9fc] p-[12px] text-[12px] leading-[18px] text-[#536075]">
                 No commercial recommendations match the current filter.
               </div>
@@ -414,6 +661,49 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
                 })}
               </div>
             )}
+
+            {/* Server-side pagination footer (UI-02) */}
+            <div className="mt-[4px] flex flex-col gap-[8px] border-0 border-t border-solid border-[#e2e7f0] px-[4px] pt-[10px]">
+              <div className="flex items-center justify-between gap-[6px] text-[11px] text-[#536075]">
+                <span className="font-semibold text-[#171e31]">{pagination.label}</span>
+                {pagination.rangeLabel && (
+                  <span className="text-[10px] tabular-nums">{pagination.rangeLabel}</span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-[6px]">
+                <button
+                  type="button"
+                  onClick={handlePrevPage}
+                  disabled={commList.loading || !pagination.hasPrev}
+                  className="cursor-pointer rounded-[6px] border border-solid border-[#e2e7f0] bg-white px-[10px] py-[5px] text-[11px] font-semibold text-[#293d9e] hover:bg-[#f2f4ff] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  ← Previous
+                </button>
+                <label className="flex items-center gap-[4px] text-[10px] text-[#68748a]">
+                  <span>Size</span>
+                  <select
+                    aria-label="Recommendations per page"
+                    value={pageSize}
+                    disabled={commList.loading}
+                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    className="rounded-[6px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[4px] py-[3px] text-[11px] text-[#171e31]"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((sz) => (
+                      <option key={sz} value={sz}>{sz}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleNextPage}
+                  disabled={commList.loading || !pagination.hasNext}
+                  className="cursor-pointer rounded-[6px] border border-solid border-[#e2e7f0] bg-white px-[10px] py-[5px] text-[11px] font-semibold text-[#293d9e] hover:bg-[#f2f4ff] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Next →
+                </button>
+              </div>
+            </div>
           </div>
         </aside>
 
@@ -462,6 +752,8 @@ export function Decisions({ principal, selectedId: routeSelectedId = null }: Dec
             <BriefCommercialOverview
               id={selectedId}
               principal={principal}
+              identityState={identityState}
+              onIdentityInvalidated={onIdentityInvalidated}
               onChanged={reloadAll}
             />
           )}
@@ -504,17 +796,19 @@ function SummaryCard({
   value,
   sub,
   classification,
+  isStale,
 }: {
   label: string;
   value: string;
   sub: string;
   classification?: DataClassification;
+  isStale?: boolean;
 }) {
   return (
     <div className="flex flex-col items-start gap-[6px] rounded-[12px] border border-solid border-[#e2e7f0] bg-white px-[16px] py-[14px]">
       <div className="flex w-full items-center justify-between gap-[8px]">
         <span className="text-[12px] font-medium leading-[18px] text-[#536075]">{label}</span>
-        {classification && <ClassificationBadge value={classification} />}
+        {classification && <ClassificationBadge value={classification} isStale={isStale} />}
       </div>
       <span className="text-[28px] font-semibold leading-[32px] tabular-nums text-[#171e31]">
         {value}
@@ -528,10 +822,14 @@ function SummaryCard({
 function BriefCommercialOverview({
   id,
   principal,
+  identityState,
+  onIdentityInvalidated,
   onChanged,
 }: {
   id: string;
   principal?: PrincipalInfo | null;
+  identityState: IdentityState;
+  onIdentityInvalidated?: () => void;
   onChanged: () => void;
 }) {
   const detail = useApi(() => api.commercial.recommendation(id), [id]);
@@ -754,6 +1052,8 @@ function BriefCommercialOverview({
       <DecisionActionCard
         rec={r}
         principal={principal}
+        identityState={identityState}
+        onIdentityInvalidated={onIdentityInvalidated}
         onDecided={() => {
           detail.reload(true);
           onChanged();
@@ -792,10 +1092,14 @@ function OverviewAgentRow({
 function FullCommercialAnalysis({
   id,
   principal,
+  identityState,
+  onIdentityInvalidated,
   onChanged,
 }: {
   id: string;
   principal?: PrincipalInfo | null;
+  identityState: IdentityState;
+  onIdentityInvalidated?: () => void;
   onChanged: () => void;
 }) {
   const detail = useApi(() => api.commercial.recommendation(id), [id]);
@@ -1286,6 +1590,8 @@ function FullCommercialAnalysis({
       <DecisionActionCard
         rec={r}
         principal={principal}
+        identityState={identityState}
+        onIdentityInvalidated={onIdentityInvalidated}
         onDecided={() => {
           detail.reload(true);
           alternatives.reload(true);
@@ -1475,14 +1781,18 @@ function DecisionExplanationSection({
   );
 }
 
-/** Shared Suggestion / Approve / Reject / Notes & Reason card preserving all safeguards. */
+/** Shared Suggestion / Approve / Reject / Notes & Reason card preserving all safeguards (fail-closed UI-06). */
 function DecisionActionCard({
   rec: r,
   principal,
+  identityState = FAIL_CLOSED_IDENTITY_STATE,
+  onIdentityInvalidated,
   onDecided,
 }: {
   rec: CommercialRecommendation & { data_classification?: DataClassification };
   principal?: PrincipalInfo | null;
+  identityState?: IdentityState;
+  onIdentityInvalidated?: () => void;
   onDecided: () => void;
 }) {
   const [reason, setReason] = useState("");
@@ -1502,16 +1812,37 @@ function DecisionActionCard({
   const requiresRiskAck =
     r.assumption_sensitive || r.financial_status === "INSUFFICIENT_FINANCIAL_EVIDENCE";
   const isPending = r.status === "PENDING";
-  const isViewer = principal?.role === "viewer";
-  const needsDirector = r.escalation_required && principal?.role !== "category_director";
   const trimmedLen = reason.trim().length;
   const reasonValid = trimmedLen >= 3 && trimmedLen <= 500;
-  const canApprove =
-    isPending && !isViewer && !needsDirector && reasonValid && !busy && (!requiresRiskAck || ackRisk);
-  const canReject = isPending && !isViewer && reasonValid && !busy;
+
+  const perms = deriveWritePermissions(identityState, {
+    category: r.category,
+    status: r.status,
+    escalationRequired: r.escalation_required,
+    requiresRiskAck,
+    riskAcknowledged: ackRisk,
+    reasonValid,
+    busy: Boolean(busy),
+  });
+
+  const activePrincipal = identityState.principal ?? principal ?? null;
+  const isIdentityBlocked =
+    perms.identityStatus === "loading" ||
+    perms.identityStatus === "error" ||
+    perms.identityStatus === "insufficient_scope";
+  const isViewer = activePrincipal?.role === "viewer";
+  const needsDirector = perms.needsDirectorForApproval;
+  const canApprove = perms.canApprove;
+  const canReject = perms.canReject;
 
   async function submitDecision(outcome: "approve" | "reject") {
-    if (!reasonValid || busy) return;
+    const allowed = outcome === "approve" ? perms.canApprove : perms.canReject;
+    if (!allowed || !reasonValid || busy) {
+      if (isIdentityBlocked && perms.userMessage) {
+        setError(perms.userMessage);
+      }
+      return;
+    }
     setBusy(outcome);
     setError(null);
     setReceiptMessage(null);
@@ -1527,7 +1858,10 @@ function DecisionActionCard({
       onDecided();
     } catch (e) {
       setError(formatError(e));
-      if (e instanceof ApiError && e.status === 409) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        // Re-verify identity/scope immediately; never auto-switch principals or retry writes.
+        onIdentityInvalidated?.();
+      } else if (e instanceof ApiError && e.status === 409) {
         setAckRisk(false);
         onDecided();
       }
@@ -1563,25 +1897,33 @@ function DecisionActionCard({
           <ExecutionBadge value={r.execution_status} />
         </div>
 
-        {isViewer && isPending && (
-          <div className="rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] p-[10px] text-[12px] text-[#536075]">
-            Read-only viewer role ({principal?.actor_id}) cannot approve or reject decisions.
+        {isPending && isIdentityBlocked && perms.userMessage && (
+          <div
+            role={perms.identityStatus === "error" ? "alert" : "status"}
+            className={`rounded-[8px] border border-solid p-[10px] text-[12px] ${
+              perms.identityStatus === "error"
+                ? "border-[#ebcdd3] bg-[#fdf2f4] text-[#a13447]"
+                : "border-[#e2e7f0] bg-[#f7f9fc] text-[#536075]"
+            }`}
+          >
+            {perms.userMessage}
+            {isViewer && activePrincipal ? ` (${activePrincipal.actor_id})` : ""}
           </div>
         )}
 
-        {!isViewer && needsDirector && isPending && (
+        {!isIdentityBlocked && needsDirector && isPending && (
           <div className="rounded-[8px] border border-solid border-[#f2d39c] bg-[#fff2da] p-[10px] text-[12px] text-[#805118]">
-            Escalated recommendation requires <strong>category_director</strong> authority to approve. Current principal ({principal?.actor_id}) is not switched automatically.
+            Escalated recommendation requires <strong>category_director</strong> authority to approve. Current principal ({activePrincipal?.actor_id}) is not switched automatically.
           </div>
         )}
 
-        {isPending && requiresRiskAck && !isViewer && !needsDirector && (
+        {isPending && requiresRiskAck && !isIdentityBlocked && !needsDirector && (
           <label className="flex items-start gap-[8px] text-[12px] leading-[18px] text-[#4c5568]">
             <input
               type="checkbox"
               checked={ackRisk}
               onChange={(e) => setAckRisk(e.target.checked)}
-              disabled={Boolean(busy)}
+              disabled={!perms.canAckRisk}
               className="mt-[2px]"
             />
             <span>
@@ -1632,7 +1974,7 @@ function DecisionActionCard({
         <textarea
           value={reason}
           onChange={(e) => setReason(e.target.value)}
-          disabled={!isPending || isViewer || Boolean(busy)}
+          disabled={!perms.canEditReason}
           maxLength={500}
           placeholder="Write the decision reason before approving or rejecting…"
           className="min-h-[96px] w-full resize-y rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[12px] py-[10px] font-sans text-[13px] leading-[19px] text-[#171e31] placeholder:text-[#68748a] focus:border-[#3b4db6] focus:outline-none disabled:opacity-60"

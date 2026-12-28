@@ -6,7 +6,9 @@ import {
   type InventoryRecommendation,
   type RecSummary,
 } from "../api";
-import { formatDataClassification, optionLabel, pct } from "../format";
+import { DataClassificationBadge } from "../components/DataClassificationBadge";
+import { optionLabel, pct } from "../format";
+import { resolveTodoDestination } from "../lib/todoNavigation";
 import { useApi } from "../useApi";
 
 type QueueFilter = "all" | "commercial" | "commodity" | "inventory" | "competitive";
@@ -21,7 +23,8 @@ interface PendingRow {
   badgeText: string;
   badgeClass: string;
   href?: string;
-  classification: string;
+  unavailableReason?: string | null;
+  classification: string | null;
 }
 
 export function TodoList() {
@@ -58,44 +61,56 @@ export function TodoList() {
   ].filter((x): x is string => Boolean(x));
 
   const groups = useMemo(() => {
-    const commRows: PendingRow[] = ((commPending.data?.items ?? []) as CommercialRecommendation[]).map((r) => ({
-      id: r.recommendation_id,
-      module: "commercial",
-      title: `${r.sku} · ${r.selected_action.replace(/_/g, " ")}`,
-      subtitle: `${r.recommendation_id.slice(0, 8)} · ${r.category.replace(/_/g, " ")} · ${r.location_scope}`,
-      dateLabel: r.origin_date,
-      status: r.status,
-      badgeText: r.escalation_required ? "Director required" : "Awaiting review",
-      badgeClass: r.escalation_required ? "bg-[#fff2da] text-[#805118]" : "bg-[#e9edff] text-[#293d9e]",
-      href: "#/decisions",
-      classification: commPending.data?.data_classification ?? "ESTIMATE",
-    }));
+    const commRows: PendingRow[] = ((commPending.data?.items ?? []) as CommercialRecommendation[]).map((r) => {
+      const dest = resolveTodoDestination("commercial", r.recommendation_id);
+      return {
+        id: r.recommendation_id,
+        module: "commercial",
+        title: `${r.sku} · ${r.selected_action.replace(/_/g, " ")}`,
+        subtitle: `${r.recommendation_id.slice(0, 8)} · ${r.category.replace(/_/g, " ")} · ${r.location_scope}`,
+        dateLabel: r.origin_date,
+        status: r.status,
+        badgeText: r.escalation_required ? "Director required" : "Awaiting review",
+        badgeClass: r.escalation_required ? "bg-[#fff2da] text-[#805118]" : "bg-[#e9edff] text-[#293d9e]",
+        href: dest.href ?? undefined,
+        unavailableReason: dest.unavailableReason,
+        classification: commPending.data?.data_classification ?? null,
+      };
+    });
 
-    const cmdRows: PendingRow[] = ((cmdPending.data?.items ?? []) as CommodityRecommendation[]).map((r) => ({
-      id: r.recommendation_id,
-      module: "commodity",
-      title: `${r.sku} · ${r.commodity_id} · ${r.recommended_action.replace(/_/g, " ")}`,
-      subtitle: `${r.recommendation_id.slice(0, 8)} · Evidence: ${r.evidence_quality}`,
-      dateLabel: r.business_date,
-      status: r.status,
-      badgeText: r.escalation_required ? "Director required" : "Awaiting review",
-      badgeClass: r.escalation_required ? "bg-[#fff2da] text-[#805118]" : "bg-[#e9edff] text-[#293d9e]",
-      href: "#/decisions",
-      classification: cmdPending.data?.data_classification ?? "ESTIMATE",
-    }));
+    const cmdRows: PendingRow[] = ((cmdPending.data?.items ?? []) as CommodityRecommendation[]).map((r) => {
+      const dest = resolveTodoDestination("commodity", r.recommendation_id);
+      return {
+        id: r.recommendation_id,
+        module: "commodity",
+        title: `${r.sku} · ${r.commodity_id} · ${r.recommended_action.replace(/_/g, " ")}`,
+        subtitle: `${r.recommendation_id.slice(0, 8)} · Evidence: ${r.evidence_quality}`,
+        dateLabel: r.business_date,
+        status: r.status,
+        badgeText: r.escalation_required ? "Director required" : "Awaiting review",
+        badgeClass: r.escalation_required ? "bg-[#fff2da] text-[#805118]" : "bg-[#e9edff] text-[#293d9e]",
+        href: dest.href ?? undefined,
+        unavailableReason: dest.unavailableReason,
+        classification: cmdPending.data?.data_classification ?? null,
+      };
+    });
 
-    const invRows: PendingRow[] = ((invPending.data?.items ?? []) as InventoryRecommendation[]).map((r) => ({
-      id: r.recommendation_id,
-      module: "inventory",
-      title: `${r.sku} · ${r.action_type.replace(/_/g, " ")} (${r.proposed_qty})`,
-      subtitle: `${r.recommendation_id.slice(0, 8)} · ${r.source_location_id ?? "External"} → ${r.destination_location_id}`,
-      dateLabel: r.origin_date,
-      status: r.status,
-      badgeText: r.risk_classification === "HIGH" || r.risk_classification === "CRITICAL" ? `${r.risk_classification} risk` : "Awaiting review",
-      badgeClass: r.risk_classification === "HIGH" || r.risk_classification === "CRITICAL" ? "bg-[#fff2da] text-[#805118]" : "bg-[#e9edff] text-[#293d9e]",
-      href: "#/decisions",
-      classification: invPending.data?.data_classification ?? "ESTIMATE",
-    }));
+    const invRows: PendingRow[] = ((invPending.data?.items ?? []) as InventoryRecommendation[]).map((r) => {
+      const dest = resolveTodoDestination("inventory", r.recommendation_id);
+      return {
+        id: r.recommendation_id,
+        module: "inventory",
+        title: `${r.sku} · ${r.action_type.replace(/_/g, " ")} (${r.proposed_qty})`,
+        subtitle: `${r.recommendation_id.slice(0, 8)} · ${r.source_location_id ?? "External"} → ${r.destination_location_id}`,
+        dateLabel: r.origin_date,
+        status: r.status,
+        badgeText: r.risk_classification === "HIGH" || r.risk_classification === "CRITICAL" ? `${r.risk_classification} risk` : "Awaiting review",
+        badgeClass: r.risk_classification === "HIGH" || r.risk_classification === "CRITICAL" ? "bg-[#fff2da] text-[#805118]" : "bg-[#e9edff] text-[#293d9e]",
+        href: dest.href ?? undefined,
+        unavailableReason: dest.unavailableReason,
+        classification: invPending.data?.data_classification ?? null,
+      };
+    });
 
     const compRows: PendingRow[] = ((compPending.data ?? []) as RecSummary[]).map((r) => {
       const displayName = r.scope.name || r.scope.sku || r.id.slice(0, 8);
@@ -112,6 +127,7 @@ export function TodoList() {
           subtitleParts.push(`${r.persistent_days}d run`);
         }
       }
+      const dest = resolveTodoDestination("competitive", r.id);
       return {
         id: r.id,
         module: "competitive",
@@ -121,7 +137,9 @@ export function TodoList() {
         status: r.status,
         badgeText: r.has_revision_conflict ? "Conflict blocked" : r.depends_on_unvalidated_assumption ? "Assumption ack" : "Awaiting review",
         badgeClass: r.has_revision_conflict ? "bg-[#fdf2f4] text-[#a13447]" : "bg-[#fff2da] text-[#805118]",
-        classification: "ESTIMATE",
+        href: dest.href ?? undefined,
+        unavailableReason: dest.unavailableReason,
+        classification: r.margin_kind ?? null,
       };
     });
 
@@ -282,9 +300,17 @@ export function TodoList() {
                       )}
                       <div className="flex flex-wrap items-center gap-[8px]">
                         <span className="text-[12px] text-[#536075]">{row.subtitle}</span>
-                        <span className="rounded-full border border-dashed border-[#c7d0e0] bg-[#f7f9fc] px-[7px] py-[1px] text-[10px] font-semibold text-[#536075]">
-                          {formatDataClassification(row.classification)}
-                        </span>
+                        <DataClassificationBadge
+                          compact
+                          classification={row.classification}
+                          sourceRef={row.module}
+                          timestamp={row.dateLabel}
+                        />
+                        {!row.href && row.unavailableReason && (
+                          <span className="text-[11px] text-[#68748a]">
+                            {row.unavailableReason}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-[10px]">

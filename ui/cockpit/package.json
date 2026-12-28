@@ -6,13 +6,17 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --test tests/phase8a.test.ts tests/phase8b.test.ts tests/phase8d.test.ts tests/phase8e.test.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.2.2",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",

@@ -6,7 +6,8 @@ import {
   type InventoryRisk,
   type RevisionConflict,
 } from "../api";
-import { formatDataClassification, formatDecimal, when } from "../format";
+import { DataClassificationBadge } from "../components/DataClassificationBadge";
+import { formatDecimal, when } from "../format";
 import { useApi } from "../useApi";
 
 type AlertCategory = "all" | "commercial" | "commodity" | "conflict" | "risk";
@@ -23,7 +24,7 @@ interface AlertItem {
   title: string;
   detail: string;
   timestamp: string | null;
-  classification: string;
+  classification: string | null;
   href?: string;
   linkLabel?: string;
 }
@@ -82,7 +83,7 @@ export function Notifications() {
         title: `${r.sku} · ${r.selected_action.replace(/_/g, " ")}`,
         detail: `${r.category.replace(/_/g, " ")} · ${r.status} · Requires category_director authority to approve`,
         timestamp: r.created_at,
-        classification: commEsc.data?.data_classification ?? "ESTIMATE",
+        classification: commEsc.data?.data_classification ?? null,
         href: `#/decisions/${r.recommendation_id}`,
         linkLabel: "Open decision",
       });
@@ -103,7 +104,7 @@ export function Notifications() {
         title: `${r.sku} · ${r.commodity_id} · ${r.recommended_action.replace(/_/g, " ")}`,
         detail: `${r.status} · Evidence quality: ${r.evidence_quality} · Director approval required`,
         timestamp: r.created_at,
-        classification: cmdEsc.data?.data_classification ?? "ESTIMATE",
+        classification: cmdEsc.data?.data_classification ?? null,
         href: "#/todo",
         linkLabel: "View pending queue",
       });
@@ -120,7 +121,7 @@ export function Notifications() {
         title: `Open revision conflict (${c.existing_status})`,
         detail: c.conflict_reason,
         timestamp: c.detected_at,
-        classification: "ESTIMATE",
+        classification: null,
       });
     }
 
@@ -143,8 +144,8 @@ export function Notifications() {
         detail: `Stockout prob (horizon): ${formatDecimal(rk.stockout_prob_in_horizon)} · Expected lost units: ${formatDecimal(rk.expected_lost_units)}${rk.earliest_stockout_date ? ` · Earliest stockout: ${rk.earliest_stockout_date}` : ""}`,
         timestamp: rk.created_at,
         classification: isCrit
-          ? (critRisks.data?.data_classification ?? "ESTIMATE")
-          : (highRisks.data?.data_classification ?? "ESTIMATE"),
+          ? (critRisks.data?.data_classification ?? null)
+          : (highRisks.data?.data_classification ?? null),
         href: "#/decisions",
         linkLabel: "Review in Decisions",
       });
@@ -307,9 +308,12 @@ export function Notifications() {
                     {item.detail}
                   </p>
                   <div className="mt-[2px] flex flex-wrap items-center gap-[8px]">
-                    <span className="rounded-full border border-dashed border-[#c7d0e0] bg-[#f7f9fc] px-[8px] py-[2px] text-[10px] font-semibold text-[#536075]">
-                      {formatDataClassification(item.classification)}
-                    </span>
+                    <DataClassificationBadge
+                      compact
+                      classification={item.classification}
+                      sourceRef={item.sourceLabel}
+                      timestamp={item.timestamp}
+                    />
                     {item.href && item.linkLabel && (
                       <a
                         href={item.href}

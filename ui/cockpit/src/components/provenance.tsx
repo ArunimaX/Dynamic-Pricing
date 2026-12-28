@@ -4,14 +4,18 @@ import type {
   CommoditySecondarySourceRecord,
   DataClassification,
 } from "../api";
-import { formatDataClassification, formatDecimal } from "../format";
+import { formatDecimal } from "../format";
+import { DataClassificationBadge } from "./DataClassificationBadge";
 
 export const AGENT_DISPLAY_ORDER = ["competitive", "inventory", "commodity"] as const;
+export const OPTIONAL_AGENT_KEYS = ["promotion"] as const;
+const KNOWN_AGENT_KEYS: readonly string[] = [...AGENT_DISPLAY_ORDER, ...OPTIONAL_AGENT_KEYS];
 
 export const AGENT_DISPLAY_NAMES: Record<string, string> = {
   competitive: "Competitive Agent",
   inventory: "Inventory Agent",
   commodity: "Commodity Agent",
+  promotion: "Promotion Agent",
 };
 
 const DECIMAL_FINDING_KEYS = new Set([
@@ -395,11 +399,30 @@ export function formatEvidenceRefSummary(item: Record<string, unknown>): string 
   }
 }
 
-export function ClassificationBadge({ value }: { value: DataClassification | null | undefined }) {
+export function ClassificationBadge({
+  value,
+  isStale,
+  estimationFlag,
+  sourceRef,
+  timestamp,
+  isHistoricalSnapshot,
+}: {
+  value: DataClassification | null | undefined;
+  isStale?: boolean;
+  estimationFlag?: string | null;
+  sourceRef?: string | null;
+  timestamp?: string | null;
+  isHistoricalSnapshot?: boolean;
+}) {
   return (
-    <span className="inline-flex items-center rounded-full border border-dashed border-[#c7d0e0] bg-[#f7f9fc] px-[9px] py-[3px] text-[11px] font-semibold leading-[16px] text-[#536075] whitespace-nowrap">
-      {formatDataClassification(value)}
-    </span>
+    <DataClassificationBadge
+      classification={value}
+      isStale={isStale}
+      estimationFlag={estimationFlag}
+      sourceRef={sourceRef}
+      timestamp={timestamp}
+      isHistoricalSnapshot={isHistoricalSnapshot}
+    />
   );
 }
 
@@ -780,7 +803,7 @@ export function MultiAgentProvenanceSection({
       diagnosticsSet.add("Received a malformed contribution entry from the API.");
       continue;
     }
-    if ((AGENT_DISPLAY_ORDER as readonly string[]).includes(item.agent)) {
+    if (KNOWN_AGENT_KEYS.includes(item.agent)) {
       if (!byAgent.has(item.agent)) {
         byAgent.set(item.agent, item);
       } else {
@@ -888,6 +911,9 @@ export function MultiAgentProvenanceSection({
             }
             return <AgentContributionCard key={agentKey} contrib={contrib} />;
           })}
+          {OPTIONAL_AGENT_KEYS.filter((k) => byAgent.has(k)).map((agentKey) => (
+            <AgentContributionCard key={agentKey} contrib={byAgent.get(agentKey)!} />
+          ))}
         </div>
       )}
     </div>

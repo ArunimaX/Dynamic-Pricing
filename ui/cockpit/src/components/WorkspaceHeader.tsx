@@ -1,9 +1,13 @@
 import type { PrincipalInfo } from "../api";
 import { ago } from "../format";
+import { IDENTITY_MESSAGES, type IdentityState } from "../lib/identityState";
 
 export interface WorkspaceHeaderProps {
   sectionLabel: string;
   principal?: PrincipalInfo | null;
+  identityState?: IdentityState;
+  onRetryIdentity?: () => void;
+  onSwitchDemoPrincipal?: (nextPrincipal: string) => void;
   liveError: boolean;
   updatedAt: number | null;
   latestDataDate?: string | null;
@@ -14,6 +18,9 @@ export interface WorkspaceHeaderProps {
 export function WorkspaceHeader({
   sectionLabel,
   principal,
+  identityState,
+  onRetryIdentity,
+  onSwitchDemoPrincipal,
   liveError,
   updatedAt,
   latestDataDate,
@@ -25,6 +32,17 @@ export function WorkspaceHeader({
     : updatedAt
       ? `Updated ${ago(updatedAt, now)}`
       : "Connecting…";
+
+  const activePrincipal = identityState?.principal ?? principal ?? null;
+  const idStatus = identityState?.status ?? (activePrincipal ? "ready" : "loading");
+  const canShowDemoSelector = Boolean(
+    identityState?.demoSwitchingAllowed &&
+      identityState.availableDemoPrincipals.length > 0 &&
+      onSwitchDemoPrincipal,
+  );
+  const currentDemoKey = activePrincipal?.actor_id.startsWith("simulated:")
+    ? activePrincipal.actor_id.slice("simulated:".length)
+    : (activePrincipal?.actor_id ?? "");
 
   return (
     <header className="sticky top-0 z-20 flex w-full flex-wrap items-center gap-[12px] border-0 border-b border-solid border-[#e2e7f0] bg-white px-[16px] py-[14px] sm:px-[28px] lg:px-[44px] lg:py-[16px]">
@@ -44,19 +62,74 @@ export function WorkspaceHeader({
       </div>
 
       <div className="flex flex-wrap items-center gap-[8px]">
-        {principal && (
+        {idStatus === "loading" && (
+          <span
+            role="status"
+            className="inline-flex items-center rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[10px] py-[4px] text-[12px] font-medium leading-[18px] text-[#68748a]"
+          >
+            {IDENTITY_MESSAGES.loading}
+          </span>
+        )}
+
+        {idStatus === "error" && (
+          <span
+            role="alert"
+            className="inline-flex items-center gap-[6px] rounded-[8px] border border-solid border-[#ebcdd3] bg-[#fdf2f4] px-[10px] py-[4px] text-[12px] font-medium leading-[18px] text-[#a13447]"
+            title={IDENTITY_MESSAGES.error}
+          >
+            Unable to verify identity
+            {onRetryIdentity && (
+              <button
+                type="button"
+                onClick={onRetryIdentity}
+                className="cursor-pointer rounded-[4px] border border-solid border-[#ebcdd3] bg-white px-[6px] py-[1px] text-[11px] font-semibold text-[#a13447] hover:bg-[#fdf2f4]"
+              >
+                Retry
+              </button>
+            )}
+          </span>
+        )}
+
+        {(idStatus === "ready" || idStatus === "insufficient_scope") && activePrincipal && (
           <span
             className="inline-flex items-center rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[10px] py-[4px] text-[12px] font-medium leading-[18px] text-[#4c5568]"
             title={
-              principal.simulated
-                ? `Local demo identity only — not real authentication (role: ${principal.role})`
-                : `Authenticated role: ${principal.role}`
+              activePrincipal.simulated
+                ? `Local demo identity only — not real authentication (role: ${activePrincipal.role})`
+                : `Authenticated role: ${activePrincipal.role}`
             }
           >
-            {principal.simulated ? "Simulated demo · " : ""}
-            {principal.actor_id}
-            <span className="ml-[6px] text-[#68748a]">({principal.role})</span>
+            {activePrincipal.simulated ? "Simulated demo · " : ""}
+            {activePrincipal.actor_id}
+            <span className="ml-[6px] text-[#68748a]">({activePrincipal.role})</span>
           </span>
+        )}
+
+        {canShowDemoSelector && identityState && onSwitchDemoPrincipal && (
+          <label className="inline-flex items-center gap-[6px] text-[12px] font-medium text-[#536075]">
+            <span className="sr-only">Switch demo identity</span>
+            <select
+              aria-label="Switch demo identity"
+              value={
+                identityState.availableDemoPrincipals.includes(currentDemoKey)
+                  ? currentDemoKey
+                  : ""
+              }
+              onChange={(e) => {
+                if (e.target.value) onSwitchDemoPrincipal(e.target.value);
+              }}
+              className="rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[8px] py-[4px] font-sans text-[12px] font-medium text-[#171e31] focus:border-[#3b4db6] focus:outline-none"
+            >
+              <option value="" disabled>
+                Select demo identity…
+              </option>
+              {identityState.availableDemoPrincipals.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
 
         <div
