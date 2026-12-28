@@ -20,6 +20,8 @@ COMMERCIAL_SUBSCRIBED_EVENTS: tuple[str, ...] = (
     "inventory.recommendation.decided.v1",
     "commodity.cost_estimated.v1",
     "commodity.recommendation.created.v1",
+    "promotion.recommendation.created.v1",
+    "promotion.recommendation.decided.v1",
 )
 
 
@@ -65,6 +67,7 @@ def handle_commercial_event(conn: Connection, envelope: EventEnvelope) -> str:
     inv_ref: UUID | None = None
     comm_ref: UUID | None = None
     comm_rec_ref: UUID | None = None
+    promo_ref: UUID | None = None
     if envelope.event_type == "competitive.recommendation.created.v1":
         comp_ref = getattr(payload, "recommendation_id", None)
     elif envelope.event_type in ("inventory.recommendation.created.v1", "inventory.recommendation.decided.v1"):
@@ -73,6 +76,8 @@ def handle_commercial_event(conn: Connection, envelope: EventEnvelope) -> str:
         comm_ref = getattr(payload, "estimate_id", None)
     elif envelope.event_type == "commodity.recommendation.created.v1":
         comm_rec_ref = getattr(payload, "recommendation_id", None)
+    elif envelope.event_type in ("promotion.recommendation.created.v1", "promotion.recommendation.decided.v1"):
+        promo_ref = getattr(payload, "recommendation_id", None)
 
     origin_date = envelope.occurred_at.date()
     # Phase 3-R3 (R3-05): preserve authoritative business as_of_date from upstream specialist records
@@ -104,6 +109,13 @@ def handle_commercial_event(conn: Connection, envelope: EventEnvelope) -> str:
         ).scalar()
         if auth_date is not None:
             origin_date = auth_date
+    elif promo_ref is not None:
+        auth_date = conn.execute(
+            text("SELECT business_date FROM promotion.recommendation WHERE recommendation_id = :id"),
+            {"id": promo_ref},
+        ).scalar()
+        if auth_date is not None:
+            origin_date = auth_date
     # Serialize generation with approvals and inventory or cost revisions.
     from infra.inventory_store import lock_skus
     lock_skus(conn, [sku])
@@ -117,6 +129,7 @@ def handle_commercial_event(conn: Connection, envelope: EventEnvelope) -> str:
         inventory_ref_id=inv_ref,
         commodity_ref_id=comm_ref,
         commodity_recommendation_ref_id=comm_rec_ref,
+        promotion_ref_id=promo_ref,
     )
     if not ev.found or ev.category is None or ev.current_price is None or ev.match_price is None or ev.unit_cost is None or ev.available_inventory is None or ev.hold_demand is None:
         return f"INSUFFICIENT_EVIDENCE:{sku}:{envelope.event_id}"

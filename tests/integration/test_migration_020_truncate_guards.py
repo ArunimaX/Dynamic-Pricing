@@ -20,4 +20,4 @@ def test_migration_020_blocks_truncate_even_for_owner_and_preserves_reset(test_d
 
     # DROP SCHEMA ... CASCADE reset path still works cleanly
     reapplied = migrate_mod.migrate(test_db_url, reset=True)
-    assert reapplied[-1] == "020_append_only_truncate_guards.sql"
+    assert "020_append_only_truncate_guards.sql" in reapplied

@@ -426,6 +426,30 @@ def decide_recommendation(
 
                 # Full re-resolution for DB-backed PostgreSQL recommendations (catches first ETA,
                 # price changes, commodity cost revisions, reservations, commitments, movements, etc.)
+                recorded_promo_ref = ev_snap.get("promotion_ref_id")
+                recorded_promo_src = ev_snap.get("promotion_source")
+                promo_uuid: UUID | None = UUID(str(recorded_promo_ref)) if recorded_promo_ref else None
+                if promo_uuid is not None:
+                    p_row = conn.execute(text("""
+                        SELECT status, action, content_checksum, evidence_fingerprint,
+                               delta_vs_baseline, incremental_fixed_cost
+                        FROM promotion.recommendation
+                        WHERE recommendation_id = :pid FOR SHARE
+                    """), {"pid": promo_uuid}).mappings().first()
+                    if p_row is None or p_row["status"] not in ("PENDING", "APPROVED"):
+                        stale_reasons.append("STALE_PROMOTION_REF")
+                        stale_details.append(f"promotion ref {promo_uuid} missing or ineligible status")
+                    elif isinstance(recorded_promo_src, dict):
+                        if (
+                            str(p_row["content_checksum"]) != str(recorded_promo_src.get("content_checksum"))
+                            or str(p_row["evidence_fingerprint"]) != str(recorded_promo_src.get("evidence_fingerprint"))
+                            or str(p_row["action"]) != str(recorded_promo_src.get("action"))
+                            or str(p_row["delta_vs_baseline"]) != str(recorded_promo_src.get("delta_vs_baseline"))
+                            or str(p_row["incremental_fixed_cost"]) != str(recorded_promo_src.get("incremental_fixed_cost"))
+                        ):
+                            stale_reasons.append("STALE_PROMOTION_REF")
+                            stale_details.append(f"promotion ref {promo_uuid} economics or checksum changed")
+
                 if ev_snap.get("evidence_origin") == "POSTGRESQL":
                     from datetime import date as _date
                     dl_raw = ev_snap.get("demand_deadline")
@@ -441,6 +465,7 @@ def decide_recommendation(
                         inventory_ref_id=row["inventory_ref_id"],
                         # Resolve the latest eligible cost, including new inserts.
                         commodity_ref_id=None,
+                        promotion_ref_id=promo_uuid,
                         demand_deadline=dl_val,
                     )
                     if not cur_ev.found:
@@ -489,6 +514,12 @@ def decide_recommendation(
                     if str(cur_ev.projected_unit_cost) != str(ev_snap.get("projected_unit_cost")):
                         stale_reasons.append("STALE_COMMODITY_REF")
                         stale_details.append(f"projected_unit_cost changed {ev_snap.get('projected_unit_cost')} -> {cur_ev.projected_unit_cost}")
+                    if promo_uuid is not None and (
+                        cur_ev.promotion_ref_id != promo_uuid
+                        or cur_ev.promotion_source != recorded_promo_src
+                    ):
+                        stale_reasons.append("STALE_PROMOTION_REF")
+                        stale_details.append(f"promotion evidence changed for {promo_uuid}")
 
             if stale_reasons:
                 dedup_reasons = list(dict.fromkeys(stale_reasons))

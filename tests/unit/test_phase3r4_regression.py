@@ -10,8 +10,9 @@ def test_r4_shared_consumer_registry_non_empty_and_complete():
     reg = build_default_consumer_handlers()
     assert "commodity_intelligence_agent.v1" in reg
     assert "inventory_allocation_agent.v1" in reg
+    assert "promotion_optimization_agent.v1" in reg
     assert "commercial_decision_agent.v1" in reg
-    assert len(reg) == 3
+    assert len(reg) == 4
 
 
 def test_r4_neutral_intervention_prefers_hold_without_spurious_escalation():

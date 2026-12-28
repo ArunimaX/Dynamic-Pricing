@@ -743,6 +743,9 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     ) -> dict[str, Any]:
         return _commodity_decide(rec_id, body, "REJECTED", principal)
 
+    from api.promotion_routes import register_promotion_routes
+    register_promotion_routes(app, engine, active_principal_dep)
+
     return app
 
 

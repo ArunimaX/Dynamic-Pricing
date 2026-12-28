@@ -322,6 +322,67 @@ def _evaluate_scenarios_node(state: CommercialAgentState) -> CommercialAgentStat
                 requires_transfer_cost=True,
             ))
 
+    # Option 5: PROMOTE (only when scoped persisted promotion evidence is explicitly linked)
+    promo_src = state.get("promotion_source")
+    if isinstance(promo_src, dict):
+        promo_action = str(promo_src.get("action") or "")
+        promo_status = str(promo_src.get("source_status") or "")
+        promo_currency = str(promo_src.get("currency") or "GBP")
+        promo_blocked_reason: str | None = None
+        if promo_status not in ("PENDING", "APPROVED"):
+            promo_blocked_reason = f"PROMOTION_INELIGIBLE_STATUS:{promo_status}"
+        elif promo_currency != "GBP":
+            promo_blocked_reason = f"PROMOTION_UNSUPPORTED_CURRENCY:{promo_currency}"
+        elif promo_action in ("VETO_MARGIN", "VETO_STOCK", "VETO_POLICY"):
+            promo_blocked_reason = f"PROMOTION_UPSTREAM_{promo_action}"
+        elif promo_action in ("PROPOSE_PROMOTION", "ESCALATE_REVIEW", "RETAIN_BASELINE"):
+            raw_pp = promo_src.get("promo_price")
+            raw_dem = promo_src.get("expected_demand_units")
+            raw_stk = promo_src.get("available_stock_units")
+            if raw_pp is None or raw_dem is None:
+                promo_blocked_reason = "PROMOTION_MISSING_REQUIRED_ECONOMICS"
+            else:
+                pp = Decimal(str(raw_pp))
+                p_dem = int(raw_dem)
+                p_stk = min(int(raw_stk), avail) if raw_stk is not None else avail
+                p_fixed = Decimal(str(promo_src.get("incremental_fixed_cost") or "0.00"))
+                p_log = Decimal(str(promo_src.get("incremental_logistics_cost") or "0.00"))
+                p_cannib = Decimal(str(promo_src.get("cannibalization_cost") or "0.00"))
+                p_disp = Decimal(str(promo_src.get("post_event_displacement_cost") or "0.00"))
+                p_halo = Decimal(str(promo_src.get("evidenced_halo_benefit") or "0.00"))
+                p_fund = Decimal(str(
+                    promo_src.get("verified_funding_applied")
+                    if promo_src.get("verified_funding_applied") is not None
+                    else (promo_src.get("funding_applied") or "0.00")
+                ))
+                extra_promo_costs = p_fixed + p_log + p_cannib + p_disp
+                p_alt = evaluate_commercial_alternative(
+                    action_type=CommercialActionType.PROMOTE,
+                    price=pp,
+                    unit_cost=cost,
+                    expected_demand_units=p_dem,
+                    available_inventory_units=max(0, p_stk),
+                    hold_product_contribution=hold_contrib_cmp,
+                    incremental_halo_margin=p_halo,
+                    verified_funding=p_fund,
+                    transfer_cost_low=Decimal("0.00"),
+                    transfer_cost_high=Decimal("0.00"),
+                    incremental_handling_cost=extra_promo_costs,
+                    min_gross_margin_pct=min_gm_pct,
+                )
+                p_codes = list(p_alt.reason_codes)
+                p_codes.append("PROMOTION_EVIDENCE_CONSUMED")
+                is_admissible = p_alt.admissible
+                if promo_action == "RETAIN_BASELINE":
+                    # Diagnostic only: upstream RETAIN_BASELINE can never become an actionable PROMOTE!
+                    is_admissible = False
+                    p_codes.append("PROMOTION_UPSTREAM_RETAIN_BASELINE")
+                if promo_src.get("requires_escalation"):
+                    p_codes.append("PROMOTION_REQUIRES_ESCALATION")
+                alts.append(p_alt.model_copy(update={"admissible": is_admissible, "reason_codes": tuple(p_codes)}))
+        if promo_blocked_reason is not None:
+            incoming_issues = incoming_issues + (promo_blocked_reason,)
+
     recon_summary = {
         "hold": {
             "total_physical_before_sales": hold_net["total_physical_before_sales"],
@@ -390,6 +451,13 @@ def _select_and_build_node(state: CommercialAgentState) -> CommercialAgentState:
         "INCOMPLETE_NATIONAL_DEMAND_BLOCKED",
     }
     if any(r in blocking_codes for r in codes_list):
+        esc = True
+    promo_src = state.get("promotion_source")
+    if (
+        chosen.action_type == CommercialActionType.PROMOTE
+        and isinstance(promo_src, dict)
+        and promo_src.get("requires_escalation")
+    ):
         esc = True
     if state.get("kvi_halo_margin_per_extra_unit", Decimal("0")) > Decimal("0"):
         cf_state = {**state, "kvi_halo_margin_per_extra_unit": Decimal("0.00")}
@@ -461,6 +529,16 @@ def _select_and_build_node(state: CommercialAgentState) -> CommercialAgentState:
         "evidence_issues": list(state.get("evidence_issues") or ()),
         "snapshot_schema_version": EVIDENCE_SNAPSHOT_SCHEMA_V2,
     }
+    if state.get("promotion_ref_id") is not None or state.get("promotion_source") is not None:
+        evidence_snapshot["promotion_ref_id"] = (
+            str(state["promotion_ref_id"]) if state.get("promotion_ref_id") is not None else None
+        )
+        evidence_snapshot["promotion_source"] = state.get("promotion_source")
+        if "PROMOTION_EVIDENCE_CONSUMED" not in codes_list:
+            codes_list.append("PROMOTION_EVIDENCE_CONSUMED")
+        if chosen.action_type == CommercialActionType.PROMOTE and "PROMOTION_ALTERNATIVE_SELECTED" not in codes_list:
+            codes_list.append("PROMOTION_ALTERNATIVE_SELECTED")
+        codes = tuple(codes_list)
     evidence_snapshot["agent_contributions"] = build_agent_contributions_v2(
         snapshot=evidence_snapshot,
         alternatives=alts,
@@ -472,6 +550,7 @@ def _select_and_build_node(state: CommercialAgentState) -> CommercialAgentState:
         inventory_source=state.get("inventory_source"),
         commodity_source=state.get("commodity_source"),
         commodity_recommendation_source=state.get("commodity_recommendation_source"),
+        promotion_source=state.get("promotion_source"),
     )
 
     ev_fp = compute_comm_fp(evidence_snapshot)
@@ -580,6 +659,8 @@ def run_commercial_agent(
     inventory_source: dict[str, object] | None = None,
     commodity_source: dict[str, object] | None = None,
     commodity_recommendation_source: dict[str, object] | None = None,
+    promotion_ref_id: UUID | None = None,
+    promotion_source: dict[str, object] | None = None,
     run_id: UUID | None = None,
 ) -> CommercialAgentState:
     app = build_commercial_graph()
@@ -625,5 +706,7 @@ def run_commercial_agent(
         "inventory_source": inventory_source,
         "commodity_source": commodity_source,
         "commodity_recommendation_source": commodity_recommendation_source,
+        "promotion_ref_id": promotion_ref_id,
+        "promotion_source": promotion_source,
     }
     return app.invoke(initial)

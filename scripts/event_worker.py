@@ -22,6 +22,11 @@ from agents.inventory.consumer import (
     handle_inventory_event,
     register_inventory_subscriptions,
 )
+from agents.promotion.consumer import (
+    PROMOTION_CONSUMER_ID,
+    handle_promotion_event,
+    register_promotion_subscriptions,
+)
 from infra.db import get_engine
 from infra.events import DEFAULT_LEASE_SECONDS, run_worker_once
 from infra.settings import get_settings
@@ -32,6 +37,7 @@ def build_default_consumer_handlers() -> dict:
     return {
         COMMODITY_CONSUMER_ID: handle_commodity_event,
         INVENTORY_CONSUMER_ID: handle_inventory_event,
+        PROMOTION_CONSUMER_ID: handle_promotion_event,
         COMMERCIAL_CONSUMER_ID: handle_commercial_event,
     }
 
@@ -41,6 +47,7 @@ def register_all_subscriptions(conn) -> dict[str, list[str]]:
     return {
         COMMODITY_CONSUMER_ID: register_commodity_subscriptions(conn),
         INVENTORY_CONSUMER_ID: register_inventory_subscriptions(conn),
+        PROMOTION_CONSUMER_ID: register_promotion_subscriptions(conn),
         COMMERCIAL_CONSUMER_ID: register_commercial_subscriptions(conn),
     }
 

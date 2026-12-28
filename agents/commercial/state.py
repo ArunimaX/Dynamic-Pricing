@@ -53,3 +53,5 @@ class CommercialAgentState(TypedDict, total=False):
     inventory_source: dict[str, object] | None
     commodity_source: dict[str, object] | None
     commodity_recommendation_source: dict[str, object] | None
+    promotion_ref_id: UUID | None
+    promotion_source: dict[str, object] | None

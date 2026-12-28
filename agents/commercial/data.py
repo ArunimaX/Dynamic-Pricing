@@ -68,6 +68,8 @@ class CommercialEvidence:
     inventory_source: dict[str, object] | None = None
     commodity_source: dict[str, object] | None = None
     commodity_recommendation_source: dict[str, object] | None = None
+    promotion_ref_id: UUID | None = None
+    promotion_source: dict[str, object] | None = None
 
 
 def evidence_to_commercial_kwargs(ev: CommercialEvidence) -> dict:
@@ -112,6 +114,8 @@ def evidence_to_commercial_kwargs(ev: CommercialEvidence) -> dict:
         "inventory_source": ev.inventory_source,
         "commodity_source": ev.commodity_source,
         "commodity_recommendation_source": ev.commodity_recommendation_source,
+        "promotion_ref_id": ev.promotion_ref_id,
+        "promotion_source": ev.promotion_source,
     }
 
 
@@ -258,6 +262,56 @@ def _extract_commodity_recommendation_source(rec_row: dict | object) -> dict[str
         "evidence_quality": _str_or_none(rec_row.get("evidence_quality")),
         "source_quote_ids": [str(q) for q in raw_quotes] if isinstance(raw_quotes, (list, tuple)) else [],
         "rationale": rec_row.get("explanation") if isinstance(rec_row.get("explanation"), str) else None,
+    }
+
+
+def _extract_promotion_source(promo_row: dict | object) -> dict[str, object]:
+    """Extract frozen provenance and persisted economics from a `promotion.recommendation` row."""
+    raw_alts = promo_row.get("alternatives_json")
+    if isinstance(raw_alts, str):
+        try:
+            raw_alts = json.loads(raw_alts)
+        except Exception:
+            raw_alts = []
+    alts = raw_alts if isinstance(raw_alts, list) else []
+    selected = next(
+        (a for a in alts if isinstance(a, dict) and a.get("is_selected")),
+        alts[0] if (alts and isinstance(alts[0], dict)) else None,
+    )
+    econ = selected.get("economics") if isinstance(selected, dict) and isinstance(selected.get("economics"), dict) else {}
+    return {
+        "source_record_id": str(promo_row["recommendation_id"]),
+        "source_table": "promotion.recommendation",
+        "source_status": str(promo_row["status"]),
+        "campaign_ref": _str_or_none(promo_row.get("campaign_ref")),
+        "campaign_revision": int(promo_row["campaign_revision"]) if promo_row.get("campaign_revision") is not None else None,
+        "action": _str_or_none(promo_row.get("action")),
+        "currency": _str_or_none(promo_row.get("currency")),
+        "store_scope": _str_or_none(promo_row.get("store_scope")),
+        "window_start": _iso_or_none(promo_row.get("window_start")),
+        "window_end": _iso_or_none(promo_row.get("window_end")),
+        "business_date": _iso_or_none(promo_row.get("business_date")),
+        "regular_price": _str_or_none(promo_row.get("regular_price")),
+        "promo_price": _str_or_none(promo_row.get("recommended_promo_price")),
+        "net_contribution": _str_or_none(promo_row.get("net_contribution")),
+        "delta_vs_baseline": _str_or_none(promo_row.get("delta_vs_baseline")),
+        "incremental_fixed_cost": _str_or_none(promo_row.get("incremental_fixed_cost")),
+        "funding_applied": _str_or_none(promo_row.get("funding_applied")),
+        "available_stock_units": int(promo_row["available_stock_units"]) if promo_row.get("available_stock_units") is not None else None,
+        "fulfilled_units": int(promo_row["fulfilled_units"]) if promo_row.get("fulfilled_units") is not None else None,
+        "expected_demand_units": int(econ["expected_demand_units"]) if econ.get("expected_demand_units") is not None else None,
+        "baseline_fulfilled_units": int(econ["baseline_fulfilled_units"]) if econ.get("baseline_fulfilled_units") is not None else None,
+        "incremental_logistics_cost": _str_or_none(econ.get("incremental_logistics_cost")),
+        "cannibalization_cost": _str_or_none(econ.get("cannibalization_cost")),
+        "post_event_displacement_cost": _str_or_none(econ.get("post_event_displacement_cost")),
+        "evidenced_halo_benefit": _str_or_none(econ.get("evidenced_halo_benefit")),
+        "verified_funding_applied": _str_or_none(econ.get("verified_funding_applied")),
+        "requires_escalation": bool(promo_row.get("requires_escalation", False)),
+        "selected_candidate_id": _str_or_none(selected.get("candidate_id")) if isinstance(selected, dict) else None,
+        "source_checksum_or_fingerprint": _str_or_none(promo_row.get("content_checksum")),
+        "content_checksum": _str_or_none(promo_row.get("content_checksum")),
+        "evidence_fingerprint": _str_or_none(promo_row.get("evidence_fingerprint")),
+        "policy_digest": _str_or_none(promo_row.get("policy_digest")),
     }
 
 
@@ -554,6 +608,7 @@ def load_commercial_evidence(
     inventory_ref_id: UUID | None = None,
     commodity_ref_id: UUID | None = None,
     commodity_recommendation_ref_id: UUID | None = None,
+    promotion_ref_id: UUID | None = None,
     demand_deadline: date | None = None,
 ) -> CommercialEvidence:
     """Load scoped commercial decision evidence from PostgreSQL."""
@@ -807,6 +862,37 @@ def load_commercial_evidence(
         else:
             issues.append(f"COMMODITY_RECOMMENDATION_REF_NOT_FOUND_OR_SCOPED:{commodity_recommendation_ref_id}")
 
+    # Optional scoped promotion recommendation reference (only loaded when explicitly supplied!)
+    resolved_promo_id: UUID | None = None
+    promotion_source: dict[str, object] | None = None
+    if promotion_ref_id is not None:
+        promo_row = conn.execute(text("""
+            SELECT recommendation_id, campaign_ref, campaign_revision, sku, category,
+                   world_version, scenario_id, store_scope, business_date,
+                   window_start, window_end, action, regular_price, recommended_promo_price,
+                   currency, net_contribution, delta_vs_baseline, incremental_fixed_cost,
+                   funding_applied, available_stock_units, fulfilled_units,
+                   requires_escalation, alternatives_json, content_checksum,
+                   evidence_fingerprint, policy_digest, status
+            FROM promotion.recommendation
+            WHERE recommendation_id = :pid
+        """), {"pid": promotion_ref_id}).mappings().first()
+        if promo_row is None:
+            issues.append(f"PROMOTION_REF_NOT_FOUND:{promotion_ref_id}")
+        elif (
+            promo_row["sku"] != sku
+            or promo_row["world_version"] != world_version
+            or promo_row["scenario_id"] != scenario_id
+        ):
+            issues.append(f"PROMOTION_REF_SCOPE_MISMATCH:{promotion_ref_id}")
+        elif promo_row["business_date"] > origin_date:
+            issues.append(f"PROMOTION_REF_FUTURE_DATE:{promo_row['business_date']}>{origin_date}")
+        elif promo_row["status"] not in ("PENDING", "APPROVED"):
+            issues.append(f"PROMOTION_REF_INELIGIBLE_STATUS:{promo_row['status']}")
+        else:
+            resolved_promo_id = UUID(str(promo_row["recommendation_id"]))
+            promotion_source = _extract_promotion_source(promo_row)
+
     # Per-store daily forecast resolution BEFORE summing (never mix historical store map with forecast total!)
     demand_store_ids = (
         sorted(
@@ -959,4 +1045,6 @@ def load_commercial_evidence(
         inventory_source=inventory_source,
         commodity_source=commodity_source,
         commodity_recommendation_source=commodity_recommendation_source,
+        promotion_ref_id=resolved_promo_id,
+        promotion_source=promotion_source,
     )

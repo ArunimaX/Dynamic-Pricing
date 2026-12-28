@@ -38,6 +38,7 @@ def evaluate_commercial_alternative(
     available_inventory_units: int,
     hold_product_contribution: Decimal,
     incremental_halo_margin: Decimal = Decimal("0.00"),
+    verified_funding: Decimal = Decimal("0.00"),
     transfer_cost_low: Decimal | None = Decimal("0.00"),
     transfer_cost_high: Decimal | None = Decimal("0.00"),
     incremental_handling_cost: Decimal = Decimal("0.00"),
@@ -52,6 +53,7 @@ def evaluate_commercial_alternative(
         ("price", price),
         ("unit_cost", unit_cost),
         ("incremental_halo_margin", incremental_halo_margin),
+        ("verified_funding", verified_funding),
         ("transfer_cost_low", transfer_cost_low),
         ("transfer_cost_high", transfer_cost_high),
         ("incremental_handling_cost", incremental_handling_cost),
@@ -64,6 +66,8 @@ def evaluate_commercial_alternative(
         raise ValueError(f"INVALID_PRICE: price must be > 0, got {price!r}")
     if unit_cost < 0:
         raise ValueError(f"INVALID_UNIT_COST: unit_cost must be >= 0, got {unit_cost!r}")
+    if verified_funding < 0:
+        raise ValueError(f"INVALID_VERIFIED_FUNDING: verified_funding must be >= 0, got {verified_funding!r}")
     if expected_demand_units < 0 or available_inventory_units < 0:
         raise ValueError("INVALID_UNITS: demand and available inventory must be >= 0")
     if transfer_cost_low is not None and transfer_cost_low < 0:
@@ -117,8 +121,8 @@ def evaluate_commercial_alternative(
     c_hi = transfer_cost_high if transfer_cost_high is not None else Decimal("0.00")
     extra_costs = incremental_handling_cost + incremental_holding_cost + donor_opportunity_cost
     # High transfer cost -> low net impact; low transfer cost -> high net impact
-    net_low = _q2(delta_c + incremental_halo_margin - c_hi - extra_costs)
-    net_high = _q2(delta_c + incremental_halo_margin - c_lo - extra_costs)
+    net_low = _q2(delta_c + incremental_halo_margin + verified_funding - c_hi - extra_costs)
+    net_high = _q2(delta_c + incremental_halo_margin + verified_funding - c_lo - extra_costs)
 
     # Phase 3-R3 (R3-01): require STRICTLY positive incremental benefit above materiality floor
     # for FINANCIALLY_BENEFICIAL. Zero-gain / neutral / no-op interventions never beat HOLD.

@@ -100,6 +100,9 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         "018_commercial_evidence_snapshot.sql",
         "019_commercial_provenance_immutability.sql",
         "020_append_only_truncate_guards.sql",
+        "021_promotion_optimization.sql",
+        "022_promotion_full_immutability.sql",
+        "023_promotion_portfolios.sql",
     ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []

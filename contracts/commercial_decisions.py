@@ -50,12 +50,13 @@ class ProvenanceInfluenceScope(StrEnum):
 
 
 class AgentContribution(_Strict):
-    agent: Literal["competitive", "inventory", "commodity"]
+    agent: Literal["competitive", "inventory", "commodity", "promotion"]
     source_record_id: str | None = None
     source_table: Literal[
         "recs.recommendation",
         "inventory.recommendation",
         "commodity.cost_estimate",
+        "promotion.recommendation",
     ]
     source_status: str | None = None
     source_checksum_or_fingerprint: str | None = None
@@ -82,6 +83,7 @@ class CommercialActionType(StrEnum):
     MATCH_WITH_TRANSFER = "MATCH_WITH_TRANSFER"
     MATCH_WITH_REPLENISHMENT = "MATCH_WITH_REPLENISHMENT"
     MATCH_WITH_COMBINED_INVENTORY_SUPPORT = "MATCH_WITH_COMBINED_INVENTORY_SUPPORT"
+    PROMOTE = "PROMOTE"
     DEFER_PRICE_CHANGE = "DEFER_PRICE_CHANGE"
     INVENTORY_ACTION_ONLY = "INVENTORY_ACTION_ONLY"
     REVIEW_REQUIRED = "REVIEW_REQUIRED"

@@ -34,6 +34,7 @@ SOURCE_TABLES: dict[str, str] = {
     "competitive": "recs.recommendation",
     "inventory": "inventory.recommendation",
     "commodity": "commodity.cost_estimate",
+    "promotion": "promotion.recommendation",
 }
 _ELIGIBLE_ACTIVE_STATUSES: frozenset[str] = frozenset({"PENDING", "APPROVED", "ESTIMATE"})
 _STALE_STATUSES: frozenset[str] = frozenset({
@@ -854,6 +855,81 @@ def _build_commodity_contribution(
     ).model_dump(mode="json")
 
 
+def _build_promotion_contribution(
+    *,
+    ref_id: str | None,
+    source_meta: Mapping[str, Any] | None,
+    selected_action: str,
+    reason_codes: list[str],
+    alt_dicts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    linked = ref_id is not None
+    meta = dict(source_meta) if isinstance(source_meta, Mapping) else None
+    availability = _source_availability_from_meta(linked=linked, meta=meta, is_v1=False)
+    promo_action = _as_str(meta.get("action")) if meta is not None else None
+    promo_consumed = linked and any(
+        _alt_action(a) == "PROMOTE" for a in alt_dicts
+    )
+    promo_selected = selected_action == "PROMOTE"
+    promo_vetoed = promo_action in ("VETO_MARGIN", "VETO_STOCK", "VETO_POLICY")
+    influence_scope: list[ProvenanceInfluenceScope] = []
+    if promo_selected:
+        influence = ProvenanceInfluenceStatus.INFLUENTIAL
+        influence_scope = [ProvenanceInfluenceScope.EVALUATED_ALTERNATIVES, ProvenanceInfluenceScope.SELECTED_ACTION]
+        usage_summary = f"Promotion evidence evaluated and selected {selected_action}."
+    elif promo_consumed:
+        influence = ProvenanceInfluenceStatus.INFLUENTIAL
+        influence_scope = [ProvenanceInfluenceScope.EVALUATED_ALTERNATIVES]
+        usage_summary = f"Promotion alternative evaluated; final action remained {selected_action}."
+    elif promo_vetoed:
+        influence = ProvenanceInfluenceStatus.NO_MEASURABLE_DELTA
+        influence_scope = [ProvenanceInfluenceScope.CONSTRAINTS]
+        usage_summary = f"Upstream promotion action {promo_action} blocked actionable PROMOTE option."
+    else:
+        influence = ProvenanceInfluenceStatus.NOT_ASSESSED
+        usage_summary = "Promotion evidence linked without evaluated PROMOTE alternative."
+    findings: dict[str, Any] = {}
+    if meta is not None:
+        for k in (
+            "campaign_ref", "campaign_revision", "action", "currency", "store_scope",
+            "window_start", "window_end", "regular_price", "promo_price",
+            "net_contribution", "delta_vs_baseline", "incremental_fixed_cost",
+            "funding_applied", "expected_demand_units", "available_stock_units",
+            "fulfilled_units", "requires_escalation",
+        ):
+            if meta.get(k) is not None:
+                findings[k] = meta[k]
+    return AgentContribution(
+        agent="promotion",
+        source_record_id=ref_id,
+        source_table="promotion.recommendation",
+        source_status=_as_str(meta.get("source_status")) if meta is not None else None,
+        source_checksum_or_fingerprint=_as_str(meta.get("content_checksum")) if meta is not None else None,
+        source_observed_at=_as_str(meta.get("business_date")) if meta is not None else None,
+        secondary_source_record=None,
+        link_status=ProvenanceLinkStatus.LINKED if linked else ProvenanceLinkStatus.NOT_LINKED,
+        source_availability=availability,
+        consumption_status=(
+            ProvenanceConsumptionStatus.CONSUMED if promo_consumed else ProvenanceConsumptionStatus.NOT_CONSUMED
+        ),
+        influence_status=influence,
+        influence_scope=influence_scope,
+        findings=findings,
+        evidence_refs=[{"kind": "PROMOTION_RECOMMENDATION", "recommendation_id": ref_id}] if ref_id else [],
+        rationale=None,
+        consumed_fields=["promo_price", "expected_demand_units", "incremental_fixed_cost", "funding_applied"] if promo_consumed else [],
+        decision_usage={
+            "evaluated_alternatives": ["PROMOTE"] if promo_consumed else [],
+            "selected_action": selected_action,
+            "selected_from_agent_option": promo_selected,
+            "upstream_promotion_action": promo_action,
+            "triggered_reason_codes": [c for c in reason_codes if "PROMOTION" in c],
+            "summary": usage_summary,
+        },
+        missing_fields=[],
+    ).model_dump(mode="json")
+
+
 def build_agent_contributions_v2(
     *,
     snapshot: Mapping[str, Any],
@@ -866,6 +942,7 @@ def build_agent_contributions_v2(
     inventory_source: Mapping[str, Any] | None = None,
     commodity_source: Mapping[str, Any] | None = None,
     commodity_recommendation_source: Mapping[str, Any] | None = None,
+    promotion_source: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build deterministic canonical v2 `agent_contributions` list at decision creation time."""
     alt_dicts = _as_alt_dicts(alternatives)
@@ -873,8 +950,9 @@ def build_agent_contributions_v2(
     comp_ref = _as_str(snapshot.get("competitive_ref_id"))
     inv_ref = _as_str(snapshot.get("inventory_ref_id"))
     comm_ref = _as_str(snapshot.get("commodity_ref_id"))
+    promo_ref = _as_str(snapshot.get("promotion_ref_id"))
 
-    return [
+    out = [
         _build_competitive_contribution(
             ref_id=comp_ref,
             source_meta=competitive_source,
@@ -910,6 +988,15 @@ def build_agent_contributions_v2(
             is_v1=False,
         ),
     ]
+    if promo_ref is not None or promotion_source is not None:
+        out.append(_build_promotion_contribution(
+            ref_id=promo_ref,
+            source_meta=promotion_source,
+            selected_action=selected_action,
+            reason_codes=codes,
+            alt_dicts=alt_dicts,
+        ))
+    return out
 
 
 def _malformed_contribution(agent: str, ref_id: str | None, reason: str) -> dict[str, Any]:
@@ -1025,6 +1112,17 @@ def normalize_agent_contributions_from_row(row: Mapping[str, Any]) -> dict[str, 
                 usage["provenance_diagnostics"] = list(diagnostics)
                 entry["decision_usage"] = usage
                 out.append(entry)
+        # Preserve optional 4th promotion entry when present in v2 snapshot (never fabricate on legacy 3-agent rows!)
+        if "promotion" in by_agent:
+            entry = dict(by_agent["promotion"])
+            if diagnostics:
+                usage = dict(entry.get("decision_usage") or {})
+                usage["provenance_diagnostics"] = list(diagnostics)
+                entry["decision_usage"] = usage
+            out.append(entry)
+        elif "promotion" in malformed_errors:
+            entry = _malformed_contribution("promotion", _as_str(snap.get("promotion_ref_id")), malformed_errors["promotion"])
+            out.append(entry)
         return {
             "snapshot_schema_version": EVIDENCE_SNAPSHOT_SCHEMA_V2,
             "provenance_diagnostics": diagnostics,

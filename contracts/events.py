@@ -41,6 +41,10 @@ SUPPORTED_EVENT_TYPES: dict[str, set[str]] = {
     "commodity.recommendation.created.v1": {"1.0.0"},
     "commodity.recommendation.decided.v1": {"1.0.0"},
     "commodity.margin_risk.detected.v1": {"1.0.0"},
+    "promotion.campaign_plan.requested.v1": {"1.0.0"},
+    "promotion.recommendation.created.v1": {"1.0.0"},
+    "promotion.recommendation.decided.v1": {"1.0.0"},
+    "promotion.escalation_required.v1": {"1.0.0"},
 }
 
 
@@ -336,6 +340,74 @@ class CommodityMarginRiskPayload(_Strict):
     reason_codes: tuple[str, ...] = ()
 
 
+class PromotionCampaignPlanRequestedPayload(_Strict):
+    campaign_ref: str = Field(min_length=1, max_length=120)
+    sku: str = Field(min_length=1, max_length=80)
+    category: str = Field(min_length=1, max_length=80)
+    store_scope: str = Field(min_length=1, max_length=80)
+    window_start: str
+    window_end: str
+    business_date: str
+    regular_price: Decimal
+    promo_price: Decimal
+    unit_cost: Decimal
+    baseline_fulfilled_units: int = Field(ge=0)
+    expected_demand_units: int = Field(ge=0)
+    available_stock_units: int = Field(ge=0)
+    incremental_fixed_cost: Decimal = Decimal("0.00")
+    cannibalization_cost: Decimal = Decimal("0.00")
+    funding_per_unit: Decimal = Decimal("0.00")
+    funding_cap: Decimal | None = None
+    funding_verified: bool = False
+    price_match_active: bool = False
+    currency: str = "GBP"
+    generate_grid: bool = False
+    grid_demand_by_discount: dict[str, int] | None = None
+
+
+class PromotionRecommendationCreatedPayload(_Strict):
+    recommendation_id: UUID
+    campaign_ref: str
+    campaign_revision: int = Field(ge=1)
+    sku: str
+    category: str
+    store_scope: str
+    action: str
+    recommended_discount_pct: Decimal
+    recommended_promo_price: Decimal
+    net_contribution: Decimal
+    delta_vs_baseline: Decimal
+    conservative_delta: Decimal
+    requires_escalation: bool
+    evidence_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    content_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+    impact_classification: Literal["ESTIMATE"] = "ESTIMATE"
+    execution_status: Literal["DISABLED_NO_PROMOTION_EXECUTED"] = "DISABLED_NO_PROMOTION_EXECUTED"
+
+
+class PromotionRecommendationDecidedPayload(_Strict):
+    recommendation_id: UUID
+    decision_id: UUID
+    sku: str
+    store_scope: str
+    decision: Literal["APPROVED", "REJECTED"]
+    decided_by: str
+    decided_role: str
+    reason: str
+    shown_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
+    execution_status: Literal["DISABLED_NO_PROMOTION_EXECUTED"] = "DISABLED_NO_PROMOTION_EXECUTED"
+
+
+class PromotionEscalationRequiredPayload(_Strict):
+    recommendation_id: UUID
+    sku: str
+    store_scope: str
+    reason_codes: tuple[str, ...]
+    delta_vs_baseline: Decimal
+    incremental_fixed_cost: Decimal
+    required_role: str = "director"
+
+
 PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "competitive.recommendation.created.v1": CompetitiveRecommendationCreatedPayload,
     "inventory.snapshot.created.v1": InventorySnapshotCreatedPayload,
@@ -357,6 +429,10 @@ PAYLOAD_MODELS: dict[str, type[_Strict]] = {
     "commodity.recommendation.created.v1": CommodityRecommendationCreatedPayload,
     "commodity.recommendation.decided.v1": CommodityRecommendationDecidedPayload,
     "commodity.margin_risk.detected.v1": CommodityMarginRiskPayload,
+    "promotion.campaign_plan.requested.v1": PromotionCampaignPlanRequestedPayload,
+    "promotion.recommendation.created.v1": PromotionRecommendationCreatedPayload,
+    "promotion.recommendation.decided.v1": PromotionRecommendationDecidedPayload,
+    "promotion.escalation_required.v1": PromotionEscalationRequiredPayload,
 }
 
 
@@ -380,6 +456,10 @@ EventPayload = (
     | CommodityRecommendationCreatedPayload
     | CommodityRecommendationDecidedPayload
     | CommodityMarginRiskPayload
+    | PromotionCampaignPlanRequestedPayload
+    | PromotionRecommendationCreatedPayload
+    | PromotionRecommendationDecidedPayload
+    | PromotionEscalationRequiredPayload
 )
 
 
