@@ -993,7 +993,7 @@ def decide_team_escalation(
             target_type="team_escalation",
             target_id=str(escalation_id),
             title=f"Director {outcome.lower()} escalated recommendation",
-            detail=f"{principal.actor_id}: {reason.strip()}",
+            detail=f"Recommendation {rec_id} · {principal.actor_id}: {reason.strip()}",
         )
         audit.append(
             conn,
@@ -1005,6 +1005,24 @@ def decide_team_escalation(
     return {**receipt, "escalation_id": str(escalation_id), "escalation_status": outcome}
 
 
+def _notification_scope_clause(principal: Principal, params: dict[str, Any]) -> str | None:
+    """Build recipient + category WHERE clause for workflow notifications.
+
+    Returns None when the principal has an explicitly empty category scope (fail closed).
+    """
+    clauses = [
+        "(recipient_actor_id = :aid OR (recipient_actor_id IS NULL AND recipient_role = :role))"
+    ]
+    params["aid"] = principal.actor_id
+    params["role"] = principal.role
+    if principal.allowed_categories is not None:
+        if not principal.allowed_categories:
+            return None
+        clauses.append("(category IS NULL OR category = ANY(:cats))")
+        params["cats"] = sorted(principal.allowed_categories)
+    return " AND ".join(clauses)
+
+
 def list_workflow_notifications(
     engine: Engine,
     *,
@@ -1012,19 +1030,61 @@ def list_workflow_notifications(
     limit: int = 50,
 ) -> dict[str, Any]:
     """Return ONLY notifications targeted at this actor or role within allowed categories."""
-    clauses = [
-        "(recipient_actor_id = :aid OR (recipient_actor_id IS NULL AND recipient_role = :role))"
-    ]
-    params: dict[str, Any] = {"aid": principal.actor_id, "role": principal.role, "limit": limit}
-    if principal.allowed_categories is not None:
-        if not principal.allowed_categories:
-            return {"items": [], "limit": limit}
-        clauses.append("(category IS NULL OR category = ANY(:cats))")
-        params["cats"] = sorted(principal.allowed_categories)
-    where = " AND ".join(clauses)
+    params: dict[str, Any] = {"limit": limit}
+    where = _notification_scope_clause(principal, params)
+    if where is None:
+        return {"items": [], "limit": limit, "unread_count": 0, "total": 0}
     with engine.connect() as conn:
         rows = conn.execute(
-            text(f"SELECT * FROM collaboration.notification WHERE {where} ORDER BY created_at DESC LIMIT :limit"),
+            text(
+                f"SELECT * FROM collaboration.notification "
+                f"WHERE {where} ORDER BY created_at DESC, notification_id DESC LIMIT :limit"
+            ),
             params,
         ).mappings().all()
-    return {"items": [_serialize_row(r) for r in rows], "limit": limit}
+        counts = conn.execute(
+            text(
+                f"SELECT count(*) AS total, "
+                f"count(*) FILTER (WHERE read_at IS NULL) AS unread_count "
+                f"FROM collaboration.notification WHERE {where}"
+            ),
+            params,
+        ).mappings().one()
+    return {
+        "items": [_serialize_row(r) for r in rows],
+        "limit": limit,
+        "unread_count": int(counts["unread_count"] or 0),
+        "total": int(counts["total"] or 0),
+    }
+
+
+def mark_workflow_notification_read(
+    engine: Engine,
+    *,
+    principal: Principal,
+    notification_id: UUID,
+) -> dict[str, Any]:
+    """Atomically and idempotently mark a recipient-owned notification as read.
+
+    Raises CollabNotFound (HTTP 404, anti-IDOR) when the notification does not exist
+    or does not belong to the authenticated principal within their authorized categories.
+    """
+    params: dict[str, Any] = {"nid": notification_id}
+    where = _notification_scope_clause(principal, params)
+    if where is None:
+        raise CollabNotFound("notification not found")
+    with engine.begin() as conn:
+        row = conn.execute(
+            text(
+                f"""
+                UPDATE collaboration.notification
+                SET read_at = COALESCE(read_at, now())
+                WHERE notification_id = :nid AND {where}
+                RETURNING *
+                """
+            ),
+            params,
+        ).mappings().first()
+    if row is None:
+        raise CollabNotFound("notification not found")
+    return _serialize_row(row)

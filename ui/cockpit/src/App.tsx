@@ -153,7 +153,9 @@ function AuthenticatedCockpit() {
 
         {section === "history" && <History key={identityEpoch} />}
 
-        {section === "notifications" && <Notifications key={identityEpoch} />}
+        {section === "notifications" && (
+          <Notifications key={identityEpoch} principal={identityState.principal} />
+        )}
 
         {section === "todo" && <TodoList key={identityEpoch} />}
 

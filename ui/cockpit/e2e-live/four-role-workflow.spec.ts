@@ -100,6 +100,21 @@ test.describe("Phase 8A-1 real browser-to-PostgreSQL four-role CT", () => {
     await page.getByRole("button", { name: "Request Info" }).click();
     await expect(page.getByText("Information requested.")).toBeVisible();
 
+    // Employee sees info-request notification, marks it read, and verifies persistence across reload
+    await page.goto("/#/notifications", { waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.employee");
+    const empWf = page.getByLabel("Workflow notifications");
+    const empInfoRow = empWf.locator("li", { hasText: TITLE_V2 }).filter({ hasText: "Info requested" }).first();
+    await expect(empInfoRow).toBeVisible();
+    await expect(empInfoRow).toHaveAttribute("data-read-state", "unread");
+    await empInfoRow.getByRole("button", { name: "Mark as read" }).click();
+    await expect(empInfoRow).toHaveAttribute("data-read-state", "read");
+    await page.reload({ waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.employee");
+    await expect(
+      page.getByLabel("Workflow notifications").locator("li", { hasText: TITLE_V2 }).filter({ hasText: "Info requested" }).first(),
+    ).toHaveAttribute("data-read-state", "read");
+
     // Employee responds
     await page.goto("/#/submissions", { waitUntil: "networkidle" });
     await switchDemoUser(page, "demo.employee");
@@ -108,6 +123,13 @@ test.describe("Phase 8A-1 real browser-to-PostgreSQL four-role CT", () => {
     await page.getByPlaceholder("Add your clarification or follow-up evidence…").fill("Confirmed 1L glass bottle.");
     await page.getByRole("button", { name: "Send Response" }).click();
     await expect(page.getByText("Response sent — returned to manager review.")).toBeVisible();
+
+    // Oils Manager sees employee-replied notification and does NOT see snacks notification
+    await page.goto("/#/notifications", { waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.oils.manager");
+    const mgrWf = page.getByLabel("Workflow notifications");
+    await expect(mgrWf.locator("li", { hasText: TITLE_V2 }).filter({ hasText: "Employee replied" }).first()).toBeVisible();
+    await expect(mgrWf.getByText(SNACKS_TITLE)).toHaveCount(0);
 
     // Oils Manager accepts & converts
     await page.goto("/#/review-queue", { waitUntil: "networkidle" });
@@ -143,7 +165,19 @@ test.describe("Phase 8A-1 real browser-to-PostgreSQL four-role CT", () => {
     await approveBtn.click();
     await expect(page.getByText("Escalated recommendation approved.")).toBeVisible();
 
+    // Oils Manager receives director decision notification referencing recId and marks it read
+    await page.goto("/#/notifications", { waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.oils.manager");
+    const outcomeRow = page.getByLabel("Workflow notifications").locator("li", { hasText: recId }).filter({ hasText: "Approved" }).first();
+    await expect(outcomeRow).toBeVisible();
+    await outcomeRow.getByRole("button", { name: "Mark as read" }).click();
+    await expect(outcomeRow).toHaveAttribute("data-read-state", "read");
+
     // --- Scenario D: Viewer read-only + prohibited writes rejected (403) ---
+    await page.goto("/#/notifications", { waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.viewer");
+    await expect(page.getByTestId("workflow-unread-badge")).toHaveText("0 unread");
+    await expect(page.getByLabel("Workflow notifications").getByText("No workflow notifications")).toBeVisible();
     await page.goto("/#/decisions", { waitUntil: "networkidle" });
     await switchDemoUser(page, "demo.viewer");
     const nav = page.getByLabel("Workspace navigation");

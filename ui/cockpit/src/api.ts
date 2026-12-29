@@ -1648,9 +1648,16 @@ export const api = {
   },
 
   workflowNotifications: (limit = 50) =>
-    call<{ items: WorkflowNotification[]; limit: number }>(
+    call<{ items: WorkflowNotification[]; limit: number; unread_count?: number; total?: number }>(
       `/api/workflow-notifications${buildQuery({ limit })}`,
       undefined,
+      { principal: true },
+    ),
+
+  markWorkflowNotificationRead: (notificationId: string) =>
+    call<WorkflowNotification>(
+      `/api/workflow-notifications/${enc(notificationId)}/read`,
+      { method: "POST" },
       { principal: true },
     ),
 

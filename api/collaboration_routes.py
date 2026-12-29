@@ -384,3 +384,16 @@ def register_collaboration_routes(
     ) -> dict[str, Any]:
         require_permission(principal, "view_data")
         return store.list_workflow_notifications(engine_fn(), principal=principal, limit=limit)
+
+    @app.post("/api/workflow-notifications/{notification_id}/read")
+    def mark_workflow_notification_read(
+        notification_id: UUID,
+        principal: Principal = Depends(principal_dep),
+    ) -> dict[str, Any]:
+        require_permission(principal, "view_data")
+        try:
+            return store.mark_workflow_notification_read(
+                engine_fn(), principal=principal, notification_id=notification_id
+            )
+        except Exception as exc:
+            raise _map_collab_err(exc) from exc

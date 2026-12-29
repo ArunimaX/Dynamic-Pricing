@@ -372,3 +372,74 @@ def test_submit_observation_stamps_assigned_manager_deterministically():
     update_calls = [c for c in mock_conn.execute.call_args_list if "SET status = 'SUBMITTED'" in str(c.args[0])]
     assert len(update_calls) == 1
     assert update_calls[0].args[1]["assigned_mgr"] == "simulated:demo.oils.manager"
+
+
+def test_mark_workflow_notification_read_auth_validation_and_anti_idor(demo_client):
+    from infra import collaboration_store as cstore
+
+    nid = "00000000-0000-4000-8000-000000000123"
+    # Invalid UUID rejected by FastAPI validation
+    assert demo_client.post(
+        "/api/workflow-notifications/not-a-uuid/read",
+        headers={DEMO_HEADER: "demo.employee"},
+    ).status_code == 422
+
+    # Unknown demo principal rejected (403)
+    assert demo_client.post(
+        f"/api/workflow-notifications/{nid}/read",
+        headers={DEMO_HEADER: "demo.hacker"},
+    ).status_code == 403
+
+    # Foreign / missing notification returns 404 anti-IDOR
+    with patch("api.main.get_engine", return_value=object()), \
+         patch("api.collaboration_routes.store.mark_workflow_notification_read", side_effect=cstore.CollabNotFound("notification not found")):
+        r_404 = demo_client.post(
+            f"/api/workflow-notifications/{nid}/read",
+            headers={DEMO_HEADER: "demo.viewer"},
+        )
+    assert r_404.status_code == 404
+
+    # Empty category scope fails closed in store without hitting DB
+    from unittest.mock import MagicMock
+    from uuid import UUID
+    mock_eng = MagicMock()
+    empty_mgr = Principal("simulated:empty.mgr", "pricing_manager", frozenset(), simulated=True)
+    with pytest.raises(cstore.CollabNotFound):
+        cstore.mark_workflow_notification_read(mock_eng, principal=empty_mgr, notification_id=UUID(nid))
+    mock_eng.begin.assert_not_called()
+
+    # Valid recipient mark-as-read calls store with COALESCE(read_at, now()) idempotency
+    mock_conn = MagicMock()
+    mock_conn.execute.return_value.mappings.return_value.first.return_value = {
+        "notification_id": UUID(nid),
+        "recipient_actor_id": "simulated:demo.employee",
+        "recipient_role": None,
+        "category": "cooking_oils",
+        "event_type": "SUBMISSION_INFO_REQUESTED",
+        "target_type": "submission",
+        "target_id": "sub-1",
+        "title": "Need pack size",
+        "detail": "Confirm 1L vs 750ml",
+        "created_at": "2026-12-29T00:00:00+00:00",
+        "read_at": "2026-12-29T01:00:00+00:00",
+    }
+    mock_eng.begin.return_value.__enter__.return_value = mock_conn
+    res = cstore.mark_workflow_notification_read(
+        mock_eng, principal=DEMO_PRINCIPALS["demo.employee"], notification_id=UUID(nid)
+    )
+    assert res["notification_id"] == nid
+    assert res["read_at"] == "2026-12-29T01:00:00+00:00"
+    sql_text = str(mock_conn.execute.call_args.args[0])
+    assert "COALESCE(read_at, now())" in sql_text
+    assert "recipient_actor_id = :aid" in sql_text
+    assert "category = ANY(:cats)" in sql_text
+
+
+def test_deny_mode_blocks_mark_notification_read(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    deny_app = create_app(app_env="testing", auth_mode="deny")
+    with TestClient(deny_app) as client:
+        assert client.post("/api/workflow-notifications/00000000-0000-4000-8000-000000000123/read").status_code == 403
+    settings_mod.get_settings.cache_clear()
