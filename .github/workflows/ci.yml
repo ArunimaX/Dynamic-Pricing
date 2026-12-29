@@ -2,20 +2,161 @@ name: CI
 
 on:
   pull_request:
+    branches:
+      - main
+      - arunima/mvp-v1
+      - Promothesh/mvp1
+      - Indrani/mvp1
+      - Indrani/phase7b-auth-foundation
   push:
     branches:
       - main
       - arunima/mvp-v1
       - Promothesh/mvp1
       - Indrani/mvp1
+      - Indrani/phase7b-auth-foundation
   workflow_dispatch:
+  schedule:
+    # Daily comprehensive continuous-testing run (UTC)
+    - cron: "0 3 * * *"
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
 jobs:
   backend:
-    name: Backend tests and coverage
+    name: Backend tests, migrations, auth security, and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: uc4_ci
+          POSTGRES_PASSWORD: uc4_ci_ephemeral_password
+          POSTGRES_DB: uc4_ci
+          TZ: UTC
+          PGTZ: UTC
+        ports:
+          - 127.0.0.1:5433:5432
+        options: >-
+          --health-cmd="pg_isready -U uc4_ci -d uc4_ci"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=15
+    env:
+      DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      TEST_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      APP_ENV: testing
+      AUTH_MODE: deny
+      LLM_ENABLED: "false"
+      TZ: UTC
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pinned dependencies and validate environment
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m pip check
+          python -c "import api.main, api.collaboration_routes, infra.auth, infra.oidc, infra.collaboration_store, infra.commercial_decision_store, infra.scoping, infra.security, engines.commercial_decision; print('imports ok')"
+
+      - name: Verify fresh migrations (001-024), idempotency, schema, FKs, and immutability
+        run: |
+          python -m db.migrate
+          python scripts/ci_verify_db.py --mode schema --expected-db uc4_ci --check-idempotent
+
+      - name: Verify auth/security modes (demo, deny, mocked OIDC)
+        run: |
+          python -m pytest tests/unit/test_phase7b1_auth.py tests/unit/test_phase7b3_collaboration.py tests/unit/test_phase7c_security.py -q
+
+      - name: Run full backend test suite (unit + PostgreSQL integration) with coverage
+        run: |
+          python -m pytest \
+            --cov=engines \
+            --cov=infra.auth \
+            --cov=infra.oidc \
+            --cov=infra.collaboration_store \
+            --cov=infra.commercial_decision_store \
+            --cov=infra.scoping \
+            --cov=infra.security \
+            --cov=api.collaboration_routes \
+            --cov=api.main \
+            --cov=agents.commercial \
+            --cov-branch \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            --cov-fail-under=55 \
+            -q
+
+      - name: Verify audit chain integrity after full integration run
+        run: |
+          python scripts/ci_verify_db.py --mode counts --expected-db uc4_ci
+
+      - name: Upload backend coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage-xml
+          path: coverage.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+  frontend:
+    name: Cockpit unit tests, build, and mocked Playwright acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ui/cockpit
+    env:
+      VITE_AUTH_MODE: demo
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/cockpit/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:unit
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+
+      - name: Upload mocked Playwright HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cockpit-playwright-report
+          path: ui/cockpit/playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload mocked Playwright failure screenshots and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cockpit-playwright-failure-artifacts
+          path: ui/cockpit/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  e2e-live:
+    name: Real browser-to-PostgreSQL four-role CT
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -24,69 +165,155 @@ jobs:
         env:
           POSTGRES_USER: uc4_ci
           POSTGRES_PASSWORD: uc4_ci_ephemeral_password
-          POSTGRES_DB: uc4_test
+          POSTGRES_DB: uc4_ci
           TZ: UTC
           PGTZ: UTC
         ports:
           - 127.0.0.1:5433:5432
         options: >-
-          --health-cmd="pg_isready -U uc4_ci -d uc4_test"
+          --health-cmd="pg_isready -U uc4_ci -d uc4_ci"
           --health-interval=5s
           --health-timeout=3s
           --health-retries=15
     env:
-      DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_test
-      TEST_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_test
+      DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      TEST_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      APP_ENV: testing
+      AUTH_MODE: demo
+      VITE_AUTH_MODE: demo
       LLM_ENABLED: "false"
-      AUTH_MODE: deny
+      TZ: UTC
       PYTHONPATH: .
+      LIVE_BASE_URL: http://127.0.0.1:5173
+      LIVE_API_BASE: http://127.0.0.1:8000
+      CT_RUN_TAG: ci-${{ github.run_id }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install --upgrade pip
-      - run: pip install -r requirements.txt
-      - run: python -m pip check
-      - run: python -m pytest tests/unit/test_engines_competitive.py tests/unit/test_ridge_float_frame.py -q
-      - run: python -m pytest tests/integration/test_expiry.py -q
-      - run: python -m pytest -q
-      - run: python -m pytest --cov=engines --cov-branch --cov-report=term-missing
 
-  frontend:
-    name: Cockpit unit tests, build, and browser acceptance
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: ui/cockpit
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: ui/cockpit/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run test:unit
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
-      - name: Upload Playwright report
+
+      - name: Install backend and frontend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          npm --prefix ui/cockpit ci --no-audit --no-fund
+          cd ui/cockpit && npx playwright install --with-deps chromium
+
+      - name: Migrate, seed, and verify fresh uc4_ci database
+        run: |
+          python -m db.migrate
+          python -m mockworld.load
+          python scripts/ci_verify_db.py --mode schema --expected-db uc4_ci --check-idempotent
+
+      - name: Start FastAPI backend and Vite frontend (demo mode)
+        run: |
+          mkdir -p logs
+          nohup python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 > logs/ct-api-1.log 2>&1 &
+          echo $! > logs/ct-api.pid
+          nohup npm --prefix ui/cockpit run dev -- --host 127.0.0.1 --port 5173 --strictPort > logs/ct-vite.log 2>&1 &
+          echo $! > logs/ct-vite.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/api/health && curl -sf http://127.0.0.1:5173 > /dev/null; then
+              echo "Backend and frontend ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Servers failed to start"
+          exit 1
+
+      - name: Run CT Part 1 (Employee draft create, reload, edit v2)
+        working-directory: ui/cockpit
+        env:
+          CT_PHASE: part1
+        run: npm run test:e2e:live
+
+      - name: Verify draft v2 persisted in PostgreSQL before FastAPI restart
+        run: |
+          python scripts/ci_verify_db.py \
+            --mode check-submission \
+            --expected-db uc4_ci \
+            --title "CT Draft Oil v2 #${CT_RUN_TAG}" \
+            --status DRAFT \
+            --version 2
+
+      - name: Restart FastAPI backend cleanly
+        run: |
+          kill "$(cat logs/ct-api.pid)" || true
+          sleep 1
+          nohup python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 > logs/ct-api-2.log 2>&1 &
+          echo $! > logs/ct-api.pid
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/api/health > /dev/null; then
+              echo "Backend restarted cleanly"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Backend failed to restart"
+          exit 1
+
+      - name: Run CT Part 2 (post-restart draft, Manager review, Director Team Review, Viewer)
+        working-directory: ui/cockpit
+        env:
+          CT_PHASE: part2
+        run: npm run test:e2e:live
+
+      - name: Verify final database state, deterministic assignment, escalation parity, and audit chain
+        run: |
+          python scripts/ci_verify_db.py \
+            --mode check-submission \
+            --expected-db uc4_ci \
+            --title "CT Draft Oil v2 #${CT_RUN_TAG}" \
+            --status CONVERTED_TO_RECOMMENDATION \
+            --assigned-manager simulated:demo.oils.manager > logs/ct-oil-sub.json
+          cat logs/ct-oil-sub.json
+          REC_ID="$(python -c "import json; print(json.load(open('logs/ct-oil-sub.json'))['linked_recommendation_id'])")"
+          python scripts/ci_verify_db.py \
+            --mode check-escalation \
+            --expected-db uc4_ci \
+            --rec-id "${REC_ID}" \
+            --status APPROVED
+          python scripts/ci_verify_db.py \
+            --mode check-submission \
+            --expected-db uc4_ci \
+            --title "CT Snacks Isolation #${CT_RUN_TAG}" \
+            --status SUBMITTED \
+            --assigned-manager simulated:demo.pricing.manager
+          python scripts/ci_verify_db.py --mode counts --expected-db uc4_ci
+
+      - name: Stop temporary CT processes
+        if: always()
+        run: |
+          if [ -f logs/ct-api.pid ]; then kill "$(cat logs/ct-api.pid)" || true; fi
+          if [ -f logs/ct-vite.pid ]; then kill "$(cat logs/ct-vite.pid)" || true; fi
+
+      - name: Upload live CT Playwright report and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: cockpit-playwright-report
-          path: ui/cockpit/playwright-report/
+          name: cockpit-live-ct-report
+          path: |
+            ui/cockpit/playwright-report-live/
+            logs/ct-api-*.log
+            logs/ct-vite.log
           retention-days: 7
           if-no-files-found: ignore
-      - name: Upload Playwright failure screenshots and traces
+
+      - name: Upload live CT failure screenshots and traces
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: cockpit-playwright-failure-artifacts
+          name: cockpit-live-ct-failure-artifacts
           path: ui/cockpit/test-results/
           retention-days: 7
           if-no-files-found: ignore
