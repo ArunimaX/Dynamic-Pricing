@@ -14,6 +14,7 @@ from contracts.commercial_decisions import CommercialDecisionRequest
 from contracts.commodity_recommendations import CommodityDecisionRequest
 from contracts.inventory_recommendations import InventoryDecisionRequest
 from contracts.models import ApiErrorDetail
+from contracts import api_responses as dto
 from infra import (
     commercial_decision_store,
     commodity_recommendation_store,
@@ -51,14 +52,14 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     # so app.dependency_overrides[get_principal] works seamlessly in tests.
     active_principal_dep = _principal_dep if auth_mode is not None else get_principal
 
-    @app.get("/api/health")
+    @app.get("/api/health", response_model=dto.HealthResponse)
     def health() -> dict[str, Any]:
         try:
             return repo.health(engine())
         except Exception as exc:
             raise HTTPException(503, f"database unavailable: {type(exc).__name__}") from exc
 
-    @app.get("/api/me")
+    @app.get("/api/me", response_model=dto.MeResponse)
     def me(principal: Principal = Depends(active_principal_dep)) -> dict[str, Any]:
         return {
             "actor_id": principal.actor_id,
@@ -67,23 +68,23 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "simulated": principal.simulated,
         }
 
-    @app.get("/api/products")
+    @app.get("/api/products", response_model=list[dto.ProductItem])
     def products() -> list[dict[str, Any]]:
         return repo.products(engine())
 
-    @app.get("/api/recommendations")
+    @app.get("/api/recommendations", response_model=list[dto.CompetitiveRecSummary])
     def recommendations(status: Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED"] | None = None
                         ) -> list[dict[str, Any]]:
         return repo.list_recommendations(engine(), status)
 
-    @app.get("/api/recommendations/{rec_id}")
+    @app.get("/api/recommendations/{rec_id}", response_model=dto.CompetitiveRecDetail, response_model_exclude_unset=True)
     def recommendation(rec_id: UUID) -> dict[str, Any]:
         try:
             return repo.get_recommendation(engine(), rec_id)
         except repo.NotFound as exc:
             raise HTTPException(404, "recommendation not found") from exc
 
-    @app.get("/api/conflicts")
+    @app.get("/api/conflicts", response_model=list[dto.ConflictItem])
     def conflicts(status: Literal["OPEN", "RESOLVED"] | None = None) -> list[dict[str, Any]]:
         return repo.list_conflicts(engine(), status)
 
@@ -141,7 +142,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
                 ).model_dump(),
             ) from exc
 
-    @app.post("/api/recommendations/{rec_id}/approve")
+    @app.post("/api/recommendations/{rec_id}/approve", response_model=dto.CompetitiveDecisionResponse)
     def approve(
         rec_id: UUID,
         body: DecisionRequest,
@@ -149,7 +150,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     ) -> dict[str, Any]:
         return _decide(rec_id, body, "APPROVED", principal)
 
-    @app.post("/api/recommendations/{rec_id}/reject")
+    @app.post("/api/recommendations/{rec_id}/reject", response_model=dto.CompetitiveDecisionResponse)
     def reject(
         rec_id: UUID,
         body: DecisionRequest,
@@ -157,14 +158,14 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     ) -> dict[str, Any]:
         return _decide(rec_id, body, "REJECTED", principal)
 
-    @app.get("/api/audit")
+    @app.get("/api/audit", response_model=dto.AuditLogResponse)
     def audit_log(limit: int = Query(100, ge=1, le=1000), subject: str | None = None) -> dict[str, Any]:
         return repo.audit_log(engine(), limit, subject)
 
     # -----------------------------------------------------------------------
     # Phase 2C-8 read-only forecasting, risk & replenishment APIs (ESTIMATE)
     # -----------------------------------------------------------------------
-    @app.get("/api/forecast-runs")
+    @app.get("/api/forecast-runs", response_model=dto.ForecastRunListResponse)
     def forecast_runs(
         world_version: str | None = None,
         limit: int = Query(50, ge=1, le=200),
@@ -174,7 +175,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         items = forecast_store.list_forecast_runs(engine(), world_version=world_version, limit=limit, offset=offset)
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/forecast-runs/{run_id}")
+    @app.get("/api/forecast-runs/{run_id}", response_model=dto.ForecastRunDetailResponse)
     def forecast_run_detail(
         run_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -184,7 +185,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             raise HTTPException(404, "forecast run not found")
         return {**row, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/forecasts")
+    @app.get("/api/forecasts", response_model=dto.DailyForecastListResponse)
     def forecasts(
         sku: str | None = None,
         store_id: str | None = None,
@@ -200,7 +201,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/forecast-models")
+    @app.get("/api/forecast-models", response_model=dto.ForecastModelListResponse)
     def forecast_models(
         limit: int = Query(50, ge=1, le=200),
         _principal: Principal = Depends(active_principal_dep),
@@ -208,7 +209,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         items = forecast_store.list_models(engine(), limit=limit)
         return {"items": items, "limit": limit, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/inventory-risks")
+    @app.get("/api/inventory-risks", response_model=dto.InventoryRiskListResponse)
     def inventory_risks(
         sku: str | None = None,
         location_id: str | None = None,
@@ -223,7 +224,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/replenishment-estimates")
+    @app.get("/api/replenishment-estimates", response_model=dto.ReplenishmentEstimateListResponse)
     def replenishment_estimates(
         sku: str | None = None,
         location_id: str | None = None,
@@ -236,7 +237,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/forecasts/{forecast_id}")
+    @app.get("/api/forecasts/{forecast_id}", response_model=dto.DailyForecastDetailResponse)
     def forecast_detail(
         forecast_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -246,7 +247,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             raise HTTPException(404, "forecast not found")
         return {**row, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/forecast-performance")
+    @app.get("/api/forecast-performance", response_model=dto.ForecastPerformanceListResponse)
     def forecast_performance(
         limit: int = Query(50, ge=1, le=200),
         _principal: Principal = Depends(active_principal_dep),
@@ -264,7 +265,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         ]
         return {"items": items, "limit": limit, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/inventory-risks/{risk_id}")
+    @app.get("/api/inventory-risks/{risk_id}", response_model=dto.InventoryRiskDetailResponse)
     def inventory_risk_detail(
         risk_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -274,7 +275,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             raise HTTPException(404, "inventory risk assessment not found")
         return {**row, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/replenishment-estimates/{estimate_id}")
+    @app.get("/api/replenishment-estimates/{estimate_id}", response_model=dto.ReplenishmentEstimateDetailResponse)
     def replenishment_estimate_detail(
         estimate_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -287,7 +288,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     # -----------------------------------------------------------------------
     # Phase 2D Inventory Allocation Agent APIs (TCS FR-4.03; no execution!)
     # -----------------------------------------------------------------------
-    @app.get("/api/inventory/agent-runs")
+    @app.get("/api/inventory/agent-runs", response_model=dto.InventoryAgentRunListResponse)
     def inventory_agent_runs(
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
@@ -296,7 +297,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         items = inventory_recommendation_store.list_agent_runs(engine(), limit=limit, offset=offset)
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/inventory/recommendations")
+    @app.get("/api/inventory/recommendations", response_model=dto.InventoryRecListResponse)
     def inventory_recommendations(
         status: str | None = None,
         sku: str | None = None,
@@ -309,7 +310,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/inventory/recommendations/{rec_id}")
+    @app.get("/api/inventory/recommendations/{rec_id}", response_model=dto.InventoryRecDetailResponse)
     def inventory_recommendation_detail(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -341,7 +342,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         except inventory_recommendation_store.InventoryRecConflict as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post("/api/inventory/recommendations/{rec_id}/approve")
+    @app.post("/api/inventory/recommendations/{rec_id}/approve", response_model=dto.AgentDecisionResponse)
     def inventory_approve(
         rec_id: UUID,
         body: InventoryDecisionRequest,
@@ -349,13 +350,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     ) -> dict[str, Any]:
         return _inv_decide(rec_id, body, "APPROVED", principal)
 
-    @app.get("/api/inventory/summary")
+    @app.get("/api/inventory/summary", response_model=dto.InventorySummaryResponse)
     def inventory_summary(
         _principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         return inventory_recommendation_store.summary(engine())
 
-    @app.post("/api/inventory/recommendations/{rec_id}/reject")
+    @app.post("/api/inventory/recommendations/{rec_id}/reject", response_model=dto.AgentDecisionResponse)
     def inventory_reject(
         rec_id: UUID,
         body: InventoryDecisionRequest,
@@ -366,13 +367,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     # -----------------------------------------------------------------------
     # Phase 2E Commercial Decision Agent APIs (TCS FR-4.06; no execution!)
     # -----------------------------------------------------------------------
-    @app.get("/api/commercial/summary")
+    @app.get("/api/commercial/summary", response_model=dto.CommercialSummaryResponse)
     def commercial_summary(
         _principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         return commercial_decision_store.summary(engine())
 
-    @app.get("/api/commercial/agent-runs")
+    @app.get("/api/commercial/agent-runs", response_model=dto.CommercialAgentRunListResponse)
     def commercial_agent_runs(
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
@@ -381,7 +382,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         items = commercial_decision_store.list_agent_runs(engine(), limit=limit, offset=offset)
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/commercial/recommendations")
+    @app.get("/api/commercial/recommendations", response_model=dto.CommercialRecListResponse)
     def commercial_recommendations(
         status: str | None = None,
         sku: str | None = None,
@@ -395,7 +396,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/commercial/recommendations/{rec_id}")
+    @app.get("/api/commercial/recommendations/{rec_id}", response_model=dto.CommercialRecDetailResponse)
     def commercial_recommendation_detail(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -413,7 +414,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commercial/recommendations/{rec_id}/alternatives")
+    @app.get("/api/commercial/recommendations/{rec_id}/alternatives", response_model=dto.CommercialAlternativesResponse)
     def commercial_recommendation_alternatives(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -423,7 +424,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             raise HTTPException(404, "commercial recommendation not found")
         return {"recommendation_id": str(rec_id), "alternatives": row["alternatives"], "data_classification": "ESTIMATE"}
 
-    @app.get("/api/commercial/recommendations/{rec_id}/evidence")
+    @app.get("/api/commercial/recommendations/{rec_id}/evidence", response_model=dto.CommercialEvidenceResponse)
     def commercial_recommendation_evidence(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -453,7 +454,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commercial/recommendations/{rec_id}/sensitivity")
+    @app.get("/api/commercial/recommendations/{rec_id}/sensitivity", response_model=dto.CommercialSensitivityResponse)
     def commercial_recommendation_sensitivity(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -471,7 +472,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commercial/escalations")
+    @app.get("/api/commercial/escalations", response_model=dto.CommercialRecListResponse)
     def commercial_escalations(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
@@ -511,7 +512,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
                 ).model_dump(),
             ) from exc
 
-    @app.post("/api/commercial/recommendations/{rec_id}/approve")
+    @app.post("/api/commercial/recommendations/{rec_id}/approve", response_model=dto.AgentDecisionResponse)
     def commercial_approve(
         rec_id: UUID,
         body: CommercialDecisionRequest,
@@ -519,7 +520,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     ) -> dict[str, Any]:
         return _comm_decide(rec_id, body, "APPROVED", principal)
 
-    @app.post("/api/commercial/recommendations/{rec_id}/reject")
+    @app.post("/api/commercial/recommendations/{rec_id}/reject", response_model=dto.AgentDecisionResponse)
     def commercial_reject(
         rec_id: UUID,
         body: CommercialDecisionRequest,
@@ -530,13 +531,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     # -----------------------------------------------------------------------
     # Phase 3 Commodity Intelligence Agent APIs (TCS FR-4.01; no execution!)
     # -----------------------------------------------------------------------
-    @app.get("/api/commodity/summary")
+    @app.get("/api/commodity/summary", response_model=dto.CommoditySummaryResponse)
     def commodity_summary(
         _principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         return commodity_recommendation_store.summary(engine())
 
-    @app.get("/api/commodity/instruments")
+    @app.get("/api/commodity/instruments", response_model=dto.CommodityInstrumentListResponse)
     def commodity_instruments(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
@@ -547,7 +548,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "SYNTHETIC_MASTER",
         }
 
-    @app.get("/api/commodity/quotes")
+    @app.get("/api/commodity/quotes", response_model=dto.CommodityQuoteListResponse)
     def commodity_quotes(
         commodity_id: str | None = None,
         status: str | None = None,
@@ -560,7 +561,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "SYNTHETIC_FEED",
         }
 
-    @app.get("/api/commodity/exposures")
+    @app.get("/api/commodity/exposures", response_model=dto.CommodityExposureListResponse)
     def commodity_exposures(
         sku: str | None = None,
         commodity_id: str | None = None,
@@ -573,7 +574,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "ASSUMPTION",
         }
 
-    @app.get("/api/commodity/forecasts")
+    @app.get("/api/commodity/forecasts", response_model=dto.CommodityForecastListResponse)
     def commodity_forecasts(
         commodity_id: str | None = None,
         limit: int = Query(50, ge=1, le=200),
@@ -585,7 +586,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/cost-estimates")
+    @app.get("/api/commodity/cost-estimates", response_model=dto.CommodityCostEstimateListResponse)
     def commodity_cost_estimates(
         sku: str | None = None,
         commodity_id: str | None = None,
@@ -598,7 +599,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/agent-runs")
+    @app.get("/api/commodity/agent-runs", response_model=dto.CommodityAgentRunListResponse)
     def commodity_agent_runs(
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
@@ -609,7 +610,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/recommendations")
+    @app.get("/api/commodity/recommendations", response_model=dto.CommodityRecListResponse)
     def commodity_recommendations(
         status: str | None = None,
         sku: str | None = None,
@@ -627,7 +628,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/recommendations/{rec_id}")
+    @app.get("/api/commodity/recommendations/{rec_id}", response_model=dto.CommodityRecDetailResponse)
     def commodity_recommendation_detail(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -637,7 +638,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             raise HTTPException(404, "commodity recommendation not found")
         return {**row, "data_classification": "ESTIMATE"}
 
-    @app.get("/api/commodity/recommendations/{rec_id}/evidence")
+    @app.get("/api/commodity/recommendations/{rec_id}/evidence", response_model=dto.CommodityEvidenceResponse)
     def commodity_recommendation_evidence(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -661,7 +662,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/recommendations/{rec_id}/sensitivity")
+    @app.get("/api/commodity/recommendations/{rec_id}/sensitivity", response_model=dto.CommoditySensitivityResponse)
     def commodity_recommendation_sensitivity(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -678,7 +679,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/recommendations/{rec_id}/alternatives")
+    @app.get("/api/commodity/recommendations/{rec_id}/alternatives", response_model=dto.CommodityAlternativesResponse)
     def commodity_recommendation_alternatives(
         rec_id: UUID,
         _principal: Principal = Depends(active_principal_dep),
@@ -692,7 +693,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
             "data_classification": "ESTIMATE",
         }
 
-    @app.get("/api/commodity/escalations")
+    @app.get("/api/commodity/escalations", response_model=dto.CommodityRecListResponse)
     def commodity_escalations(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
@@ -727,7 +728,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         except commodity_recommendation_store.CommodityRecConflict as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post("/api/commodity/recommendations/{rec_id}/approve")
+    @app.post("/api/commodity/recommendations/{rec_id}/approve", response_model=dto.AgentDecisionResponse)
     def commodity_approve(
         rec_id: UUID,
         body: CommodityDecisionRequest,
@@ -735,7 +736,7 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     ) -> dict[str, Any]:
         return _commodity_decide(rec_id, body, "APPROVED", principal)
 
-    @app.post("/api/commodity/recommendations/{rec_id}/reject")
+    @app.post("/api/commodity/recommendations/{rec_id}/reject", response_model=dto.AgentDecisionResponse)
     def commodity_reject(
         rec_id: UUID,
         body: CommodityDecisionRequest,

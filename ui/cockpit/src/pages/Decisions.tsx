@@ -1222,6 +1222,8 @@ function FullCommercialAnalysis({
                     <th className="py-[8px] pr-[10px] text-right font-semibold">Price</th>
                     <th className="py-[8px] pr-[10px] text-right font-semibold">Unit cost</th>
                     <th className="py-[8px] pr-[10px] text-right font-semibold">Fulfilled / Demand</th>
+                    <th className="py-[8px] pr-[10px] text-right font-semibold">Contribution</th>
+                    <th className="py-[8px] pr-[10px] text-right font-semibold">Incremental vs Hold</th>
                     <th className="py-[8px] pr-[10px] text-right font-semibold">Net impact (low–high)</th>
                     <th className="py-[8px] pr-[10px] font-semibold">Feasible</th>
                     <th className="py-[8px] font-semibold">Status / Codes</th>
@@ -1247,6 +1249,12 @@ function FullCommercialAnalysis({
                         <td className="py-[8px] pr-[10px] text-right tabular-nums">{formatDecimal(a.unit_cost)}</td>
                         <td className="py-[8px] pr-[10px] text-right tabular-nums">
                           {a.expected_fulfilled_units} / {a.expected_demand_units}
+                        </td>
+                        <td className="py-[8px] pr-[10px] text-right tabular-nums" data-testid={`alt-${a.action_type}-contribution`}>
+                          {formatDecimal(a.expected_product_contribution)}
+                        </td>
+                        <td className="py-[8px] pr-[10px] text-right tabular-nums" data-testid={`alt-${a.action_type}-incremental`}>
+                          {formatDecimal(a.incremental_contribution_vs_hold)}
                         </td>
                         <td className="py-[8px] pr-[10px] text-right tabular-nums">
                           {formatDecimal(a.net_incremental_impact_low)} – {formatDecimal(a.net_incremental_impact_high)}

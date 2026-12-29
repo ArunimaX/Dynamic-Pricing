@@ -44,6 +44,13 @@ class PromotionConflictError(ValueError):
         self.reason_codes = reason_codes or [code]
 
 
+def _lock_store_world(conn: Connection, world_version: str) -> None:
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"store_world:{world_version}"},
+    )
+
+
 def _lock_category(conn: Connection, world_version: str, scenario_id: str, category: str) -> None:
     key_bytes = hashlib.sha256(f"promo_cat:{world_version}:{scenario_id}:{category}".encode("utf-8")).digest()
     lock_id = int.from_bytes(key_bytes[:8], "big", signed=True)
@@ -102,6 +109,8 @@ def persist_recommendation(
     emit_outbox: bool = True,
     correlation_id: UUID | None = None,
     cycle_id: str | None = None,
+    is_fixture: bool = False,
+    source_inputs: dict[str, Any] | None = None,
 ) -> tuple[bool, UUID]:
     """Persist an immutable promotion recommendation and publish outbox events atomically."""
     # Canonical lock ordering: category -> sku
@@ -136,7 +145,7 @@ def persist_recommendation(
             requires_escalation, reason_codes, alternatives_json, explanation,
             policy_version, policy_digest, calculation_version, evidence_ids,
             evidence_fingerprint, content_checksum, impact_classification, execution_status,
-            status, idempotency_key, cycle_id
+            status, idempotency_key, cycle_id, is_fixture, source_inputs_json
         ) VALUES (
             :id, :run_id, :wv, :sc, :cref, :crev,
             :cat, :sku, :scope, :bd, :kc, :ws, :we,
@@ -147,7 +156,7 @@ def persist_recommendation(
             :esc, CAST(:reasons AS jsonb), CAST(:alts AS jsonb), :expl,
             :pv, :pd, :cv, CAST(:evids AS jsonb),
             :evfp, :chk, 'ESTIMATE', 'DISABLED_NO_PROMOTION_EXECUTED',
-            'PENDING', :ik, :cycle_id
+            'PENDING', :ik, :cycle_id, :is_fix, CAST(:src_in AS jsonb)
         )
     """), {
         "id": rec.recommendation_id, "run_id": rec.run_id, "wv": rec.world_version,
@@ -166,6 +175,8 @@ def persist_recommendation(
         "pv": rec.policy_version, "pd": rec.policy_digest, "cv": rec.calculation_version,
         "evids": ev_ids_json, "evfp": rec.evidence_fingerprint, "chk": rec.content_checksum, "ik": idempotency_key,
         "cycle_id": cycle_id,
+        "is_fix": bool(is_fixture),
+        "src_in": json.dumps(source_inputs, default=str) if source_inputs is not None else None,
     })
 
     # Reserve provisional budget ONLY for actionable promotions (never for vetoes or RETAIN_BASELINE)
@@ -336,9 +347,10 @@ def record_decision(
     if len(trimmed_reason) < 3:
         raise ValueError("reason must be at least 3 non-whitespace characters")
 
-    # Read routing keys without row lock first to preserve canonical lock order (category -> sku -> row)
+    # Read routing keys without row lock first to preserve canonical lock order:
+    # category -> sku -> store_world (when ALL) -> planning_cycle FOR UPDATE -> rec FOR UPDATE
     meta = conn.execute(
-        text("SELECT world_version, scenario_id, category, sku FROM promotion.recommendation WHERE recommendation_id = :id"),
+        text("SELECT world_version, scenario_id, category, sku, store_scope FROM promotion.recommendation WHERE recommendation_id = :id"),
         {"id": recommendation_id},
     ).mappings().first()
     if meta is None:
@@ -346,6 +358,8 @@ def record_decision(
 
     _lock_category(conn, str(meta["world_version"]), str(meta["scenario_id"]), str(meta["category"]))
     lock_skus(conn, [str(meta["sku"])])
+    if str(meta["store_scope"]).upper() == "ALL":
+        _lock_store_world(conn, str(meta["world_version"]))
 
     row = conn.execute(
         text("SELECT * FROM promotion.recommendation WHERE recommendation_id = :id FOR UPDATE"),
@@ -368,6 +382,13 @@ def record_decision(
         )
     if decision == "APPROVED" and row["requires_escalation"] and decided_role != "category_director":
         raise PermissionError("category_director role required to approve escalated promotion recommendation")
+
+    if decision == "APPROVED" and row.get("is_fixture"):
+        raise PromotionConflictError(
+            "FIXTURE_RECOMMENDATION_NOT_APPROVABLE",
+            "synthetic fixture recommendations can never be operationally approved",
+            reason_codes=["FIXTURE_ISOLATION", "NON_OPERATIONAL_RECOMMENDATION"],
+        )
 
     if decision == "APPROVED" and row["action"] in _ACTIONABLE_ACTIONS:
         pol, cur_pol_digest = load_promotion_policy()
@@ -495,9 +516,149 @@ def record_decision(
                 reason_codes=["RESERVATION_AMOUNT_MISMATCH", "REGENERATION_OR_REFRESH_REQUIRED"],
             )
 
-        # Enforce shared category budget ceiling across APPROVED commitments (cycle-aware!)
+        # Section 4 / R02: Fail-closed authoritative DB revalidation at approval time.
+        # Runs AFTER reservation expiry/amount checks so expired holds transition to EXPIRED cleanly.
+        from agents.promotion.data import load_promotion_evidence
+
+        cur_ev = load_promotion_evidence(
+            conn,
+            sku=str(row["sku"]),
+            world_version=str(row["world_version"]),
+            scenario_id=str(row["scenario_id"]),
+            business_date=row["business_date"],
+            knowledge_cutoff=datetime.now(UTC),
+            store_scope=str(row["store_scope"]),
+        )
+        if not cur_ev.found:
+            raise PromotionConflictError(
+                "STALE_PRODUCT_MISSING",
+                "authoritative product record is missing; actionable promotion cannot be approved",
+                reason_codes=["STALE_EVIDENCE", "PRODUCT_NOT_FOUND", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+        if cur_ev.category != str(row["category"]):
+            raise PromotionConflictError(
+                "STALE_CATEGORY_MISMATCH",
+                f"product category changed from {row['category']} to {cur_ev.category}",
+                reason_codes=["STALE_EVIDENCE", "CATEGORY_MISMATCH", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+        if cur_ev.regular_price is None or cur_ev.unit_cost is None:
+            raise PromotionConflictError(
+                "STALE_PRICE_COST_MISSING",
+                "authoritative price or cost evidence is missing at approval time",
+                reason_codes=["STALE_EVIDENCE", "PRICE_COST_MISSING", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+        # Section 2 (R3A.1) / V2: Strict typed financial source-input contract at exact 4dp precision.
+        from contracts.promotion_source import SourceInputsValidationError, validate_financial_source_inputs
+
+        raw_src_in = row.get("source_inputs_json")
+        if isinstance(raw_src_in, str):
+            raw_src_in = json.loads(raw_src_in)
+        try:
+            src_valid = validate_financial_source_inputs(
+                raw_src_in,
+                expected_currency=str(row["currency"]).strip(),
+                expected_regular_price=Decimal(str(row["regular_price"])),
+                expected_promo_price=Decimal(str(row["recommended_promo_price"])),
+                expected_funding_applied=Decimal(str(row["funding_applied"])),
+                expected_fulfilled_units=int(row["fulfilled_units"]),
+                is_historical=True,
+            )
+        except SourceInputsValidationError as exc:
+            raise PromotionConflictError(exc.code, exc.message, reason_codes=exc.reason_codes) from exc
+
+        q4 = Decimal("0.0001")
+        if str(cur_ev.currency).strip() != str(row["currency"]).strip():
+            raise PromotionConflictError(
+                "STALE_CURRENCY_MISMATCH",
+                f"currency changed from {row['currency']} to {cur_ev.currency}",
+                reason_codes=["STALE_EVIDENCE", "CURRENCY_MISMATCH", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+        if Decimal(str(cur_ev.regular_price)).quantize(q4) != src_valid.regular_price:
+            raise PromotionConflictError(
+                "STALE_REGULAR_PRICE_CHANGED",
+                f"regular price changed from {src_valid.regular_price} to {cur_ev.regular_price}",
+                reason_codes=["STALE_EVIDENCE", "REGULAR_PRICE_CHANGED", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+        if Decimal(str(cur_ev.unit_cost)).quantize(q4) != src_valid.unit_cost:
+            raise PromotionConflictError(
+                "STALE_UNIT_COST_CHANGED",
+                f"unit cost changed from {src_valid.unit_cost} to {cur_ev.unit_cost}",
+                reason_codes=["STALE_EVIDENCE", "UNIT_COST_CHANGED", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+
+        # D02 (R3B): Symmetric nullable funding cap comparison (NULL -> value AND value -> NULL!).
+        sel_fid = src_valid.funding_id
+        if sel_fid:
+            matching_ft = next((ft for ft in cur_ev.funding_terms if str(ft.funding_id) == str(sel_fid) and ft.verified), None)
+            if matching_ft is None:
+                raise PromotionConflictError(
+                    "STALE_FUNDING_EVIDENCE",
+                    f"selected funding term {sel_fid} is withdrawn, expired, or no longer verified",
+                    reason_codes=["STALE_EVIDENCE", "FUNDING_WITHDRAWN_OR_EXPIRED", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+            if Decimal(str(matching_ft.per_unit_funding)).quantize(q4) != src_valid.funding_per_unit:
+                raise PromotionConflictError(
+                    "STALE_FUNDING_EVIDENCE",
+                    f"funding per-unit changed from {src_valid.funding_per_unit} to {matching_ft.per_unit_funding}",
+                    reason_codes=["STALE_EVIDENCE", "FUNDING_TERMS_CHANGED", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+            norm_ref_fcap = str(src_valid.funding_cap) if src_valid.funding_cap is not None else None
+            cur_fcap = str(Decimal(str(matching_ft.cap_amount)).quantize(q4)) if matching_ft.cap_amount is not None else None
+            if norm_ref_fcap != cur_fcap:
+                raise PromotionConflictError(
+                    "STALE_FUNDING_EVIDENCE",
+                    f"funding cap changed from {norm_ref_fcap} to {cur_fcap}",
+                    reason_codes=["STALE_EVIDENCE", "FUNDING_TERMS_CHANGED", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+        if (
+            not cur_ev.stock_complete
+            or cur_ev.available_stock_units is None
+            or cur_ev.available_stock_units < int(row["available_stock_units"])
+        ):
+            raise PromotionConflictError(
+                "STALE_INVENTORY_EVIDENCE",
+                "authoritative inventory evidence is missing, incomplete, or below recommended stock",
+                reason_codes=["STALE_EVIDENCE", "INVENTORY_REDUCED_OR_MISSING", "REGENERATION_OR_REFRESH_REQUIRED"],
+            )
+
+        # Enforce shared category budget ceiling across APPROVED commitments (cycle-aware, FOR UPDATE!)
         cycle_id = row.get("cycle_id")
         if cycle_id is not None:
+            cyc_row = conn.execute(text("""
+                SELECT cycle_id, world_version, scenario_id, category, currency, budget_limit, status
+                FROM promotion.planning_cycle
+                WHERE cycle_id = :cid
+                FOR UPDATE
+            """), {"cid": cycle_id}).mappings().first()
+            if cyc_row is None:
+                raise PromotionConflictError(
+                    "MISSING_PLANNING_CYCLE",
+                    f"mandatory planning cycle {cycle_id!r} not found",
+                    reason_codes=["MISSING_PLANNING_CYCLE", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+            if (
+                str(cyc_row["world_version"]) != str(row["world_version"])
+                or str(cyc_row["scenario_id"]) != str(row["scenario_id"])
+                or str(cyc_row["category"]) != str(row["category"])
+            ):
+                raise PromotionConflictError(
+                    "CYCLE_SCOPE_MISMATCH",
+                    f"planning cycle {cycle_id!r} does not match recommendation scope",
+                    reason_codes=["CYCLE_SCOPE_MISMATCH", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+            if str(cyc_row["currency"]).strip() != str(row["currency"]).strip():
+                raise PromotionConflictError(
+                    "CYCLE_CURRENCY_MISMATCH",
+                    f"planning cycle currency {cyc_row['currency']} != recommendation currency {row['currency']}",
+                    reason_codes=["CYCLE_CURRENCY_MISMATCH", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+            if str(cyc_row["status"]) != "ACTIVE":
+                raise PromotionConflictError(
+                    "CYCLE_CLOSED",
+                    f"planning cycle {cycle_id!r} is {cyc_row['status']}, cannot approve",
+                    reason_codes=["CYCLE_CLOSED", "REGENERATION_OR_REFRESH_REQUIRED"],
+                )
+            budget_limit = Decimal(str(cyc_row["budget_limit"]))
             approved_sum = conn.execute(text("""
                 SELECT COALESCE(SUM(b.reserved_amount), 0)
                 FROM promotion.budget_reservation b
@@ -509,11 +670,6 @@ def record_decision(
                 "wv": row["world_version"], "sc": row["scenario_id"],
                 "cat": row["category"], "cur": row["currency"], "cid": cycle_id,
             }).scalar() or Decimal("0")
-            cyc_lim = conn.execute(
-                text("SELECT budget_limit FROM promotion.planning_cycle WHERE cycle_id = :cid"),
-                {"cid": cycle_id},
-            ).scalar()
-            budget_limit = Decimal(str(cyc_lim)) if cyc_lim is not None else Decimal(str(pol["assumptions"]["PR-06_default_category_budget_gbp"]["value"]))
         else:
             approved_sum = conn.execute(text("""
                 SELECT COALESCE(SUM(b.reserved_amount), 0)
@@ -612,9 +768,45 @@ def record_decision(
 
 
 def expire_stale_reservations(conn: Connection) -> int:
+    """Deadlock-free ordered bulk expiration skipping actively locked approvals (OBS-03).
+
+    Locks both `budget_reservation` (b) and `recommendation` (r) so PostgreSQL READ COMMITTED
+    EvalPlanQual re-evaluates `r.status = 'PENDING'` atomically and never expires an approved
+    promotion's committed budget reservation.
+    """
     res = conn.execute(text("""
-        UPDATE promotion.budget_reservation
+        WITH due AS (
+            SELECT b.reservation_id
+            FROM promotion.budget_reservation b
+            JOIN promotion.recommendation r ON r.recommendation_id = b.recommendation_id
+            WHERE b.status = 'RESERVED' AND b.expires_at <= now() AND r.status = 'PENDING'
+            ORDER BY r.sku, b.recommendation_id
+            FOR UPDATE OF r, b SKIP LOCKED
+        )
+        UPDATE promotion.budget_reservation b
         SET status = 'EXPIRED', updated_at = now()
-        WHERE status = 'RESERVED' AND expires_at < now()
+        FROM due
+        WHERE b.reservation_id = due.reservation_id
     """))
     return int(res.rowcount or 0)
+
+
+def mark_reservation_expired_if_due(engine, recommendation_id: UUID) -> bool:
+    """Persist EXPIRED transition in its own committed transaction without clobbering APPROVED recs."""
+    with engine.begin() as conn:
+        row = conn.execute(text("""
+            SELECT b.reservation_id
+            FROM promotion.budget_reservation b
+            JOIN promotion.recommendation r ON r.recommendation_id = b.recommendation_id
+            WHERE b.recommendation_id = :id AND b.status = 'RESERVED'
+              AND b.expires_at <= now() AND r.status = 'PENDING'
+            FOR UPDATE OF r, b
+        """), {"id": recommendation_id}).first()
+        if row is None:
+            return False
+        res = conn.execute(text("""
+            UPDATE promotion.budget_reservation
+            SET status = 'EXPIRED', updated_at = now()
+            WHERE reservation_id = :rid AND status = 'RESERVED'
+        """), {"rid": row[0]})
+        return bool(res.rowcount and res.rowcount > 0)

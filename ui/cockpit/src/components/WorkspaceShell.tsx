@@ -6,6 +6,7 @@ import { WorkspaceSidebar, type WorkspaceSection } from "./WorkspaceSidebar";
 
 export const SECTION_LABELS: Record<WorkspaceSection, string> = {
   decisions: "Decisions",
+  promotions: "Promotions",
   history: "History",
   notifications: "Notifications",
   todo: "To do list",
@@ -68,9 +69,9 @@ export function WorkspaceShell({
           onOpenMobileMenu={() => setMobileOpen(true)}
         />
 
-        <div className="min-w-0 flex-1 px-[16px] pt-[24px] pb-[40px] sm:px-[28px] lg:px-[44px] lg:pt-[28px] lg:pb-[32px]">
+        <main className="min-w-0 flex-1 px-[16px] pt-[24px] pb-[40px] sm:px-[28px] lg:px-[44px] lg:pt-[28px] lg:pb-[32px]">
           {children}
-        </div>
+        </main>
       </div>
     </div>
   );

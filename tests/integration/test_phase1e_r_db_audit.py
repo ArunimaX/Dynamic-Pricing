@@ -103,6 +103,14 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         "021_promotion_optimization.sql",
         "022_promotion_full_immutability.sql",
         "023_promotion_portfolios.sql",
+        "024_portfolio_request_fingerprint.sql",
+        "025_portfolio_integrity_and_response_guards.sql",
+        "026_fingerprint_versioning_and_provenance.sql",
+        "027_exact_cost_and_fixture_isolation.sql",
+        "028_recommendation_source_immutability.sql",
+        "029_discovery_summary_and_immutability.sql",
+        "030_promotion_evidence_scope_locks.sql",
+        "031_store_and_cycle_scope_locks.sql",
     ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []

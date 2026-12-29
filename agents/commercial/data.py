@@ -279,6 +279,7 @@ def _extract_promotion_source(promo_row: dict | object) -> dict[str, object]:
         alts[0] if (alts and isinstance(alts[0], dict)) else None,
     )
     econ = selected.get("economics") if isinstance(selected, dict) and isinstance(selected.get("economics"), dict) else {}
+    raw_funding = selected.get("funding") if isinstance(selected, dict) and isinstance(selected.get("funding"), dict) else {}
     return {
         "source_record_id": str(promo_row["recommendation_id"]),
         "source_table": "promotion.recommendation",
@@ -297,6 +298,10 @@ def _extract_promotion_source(promo_row: dict | object) -> dict[str, object]:
         "delta_vs_baseline": _str_or_none(promo_row.get("delta_vs_baseline")),
         "incremental_fixed_cost": _str_or_none(promo_row.get("incremental_fixed_cost")),
         "funding_applied": _str_or_none(promo_row.get("funding_applied")),
+        "funding_per_unit": _str_or_none(raw_funding.get("per_unit_funding")),
+        "funding_cap": _str_or_none(raw_funding.get("cap_amount")),
+        "funding_verified": bool(raw_funding.get("verified", False)) if raw_funding else None,
+        "funding_currency": _str_or_none(raw_funding.get("currency")),
         "available_stock_units": int(promo_row["available_stock_units"]) if promo_row.get("available_stock_units") is not None else None,
         "fulfilled_units": int(promo_row["fulfilled_units"]) if promo_row.get("fulfilled_units") is not None else None,
         "expected_demand_units": int(econ["expected_demand_units"]) if econ.get("expected_demand_units") is not None else None,

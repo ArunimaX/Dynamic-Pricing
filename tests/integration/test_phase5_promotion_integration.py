@@ -48,6 +48,7 @@ def _emit_promo_request(engine, **overrides):
         available_stock_units=200,
         incremental_fixed_cost=Decimal("20.00"),
         cannibalization_cost=Decimal("0.00"),
+        fixture_mode=overrides.pop("fixture_mode", False),
     )
     wv = overrides.pop("world_version", "w1-phase5")
     sc = overrides.pop("scenario_id", "baseline")
@@ -71,6 +72,7 @@ def _emit_promo_request(engine, **overrides):
         register_all_subscriptions(conn)
         publish_event(conn, env)
     handlers = build_default_consumer_handlers()
+    handlers["promotion_optimization_agent.v1"] = lambda conn, env: __import__("agents.promotion.consumer", fromlist=["handle_promotion_event"]).handle_promotion_event(conn, env, allow_fixture_mode=True)
     counts = run_worker_once(engine, worker_id="p5-w1", handlers=handlers, batch_size=10)
     assert counts["succeeded"] >= 1
     with engine.connect() as conn:
@@ -94,6 +96,23 @@ def test_phase5r2_full_integration_and_immutability(test_db_url) -> None:
 
 
 def _run_suite(eng, app, test_db_url: str) -> None:
+    # Seed authoritative DB backing for all operational SKUs in w1-phase5
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-P5-1', 'P5 Store', 'SOUTH', 'SUPERMARKET', 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"))
+        for _sku, _cat, _oh in (
+            ("S1-BENEFICIAL", "snacks", 200),
+            ("S2-MARGIN", "snacks", 200),
+            ("S3-STOCK", "snacks", 130),
+            ("S4-CANNIB", "snacks", 200),
+            ("S-NONOV", "snacks", 200),
+            ("S5-COMPETE", "snacks", 200),
+            ("S-EXP-RES", "produce", 200),
+            ("S-NO-RES", "produce", 200),
+        ):
+            conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, :cat, 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku, "cat": _cat})
+            conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-P5-1', '2026-11-29', :oh, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku, "oh": _oh})
+
     # 1. Five scenarios (using valid PR-08 price ending 6.00 for margin veto)
     r1 = _emit_promo_request(eng, sku="S1-BENEFICIAL", expected_demand_units=150, available_stock_units=200)
     assert r1["action"] == "ESCALATE_REVIEW"  # budget exposure 170 > PR-07 (100)
@@ -127,6 +146,7 @@ def _run_suite(eng, app, test_db_url: str) -> None:
     rf = _emit_promo_request(
         eng, sku="S-FUNDED", expected_demand_units=125, available_stock_units=200,
         funding_per_unit=Decimal("0.50"), funding_cap=Decimal("25.00"), funding_verified=True,
+        fixture_mode=True,
     )
     client = TestClient(app)
     # Fail-closed check: unauthenticated reads MUST return 403 outside demo mode (P14)
@@ -164,6 +184,14 @@ def _run_suite(eng, app, test_db_url: str) -> None:
         "acknowledged_estimate": True, "acknowledged_risks": True,
     }).status_code == 403
 
+    # Seed authoritative DB backing for SKUs that will be operationally approved (Section 4)
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-P5-1', 'P5 Store', 'SOUTH', 'SUPERMARKET', 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"))
+        for _sku in ("S1-BENEFICIAL", "S-NONOV", "S5-COMPETE"):
+            conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, 'snacks', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-P5-1', '2026-11-29', 500, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+
     # category_director approves r1 (200), duplicate (409), wrong checksum (409), 404 unknown
     app.dependency_overrides[get_principal] = lambda: Principal(actor_id="dir-1", role="category_director", allowed_categories=None)
     assert client.post(f"/api/promotion/recommendations/{r1['recommendation_id']}/approve", json={
@@ -186,6 +214,11 @@ def _run_suite(eng, app, test_db_url: str) -> None:
     }).status_code == 409
 
     # Shared category budget oversubscription blocked (each £300, limit £500)
+    with eng.begin() as conn:
+        for _sku in ("S-BUD-1", "S-BUD-2"):
+            conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, 'beverages', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-P5-1', '2026-11-29', 500, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
     rb1 = _emit_promo_request(eng, sku="S-BUD-1", category="beverages", baseline_fulfilled_units=150, expected_demand_units=280, available_stock_units=500)
     rb2 = _emit_promo_request(eng, sku="S-BUD-2", category="beverages", baseline_fulfilled_units=150, expected_demand_units=280, available_stock_units=500)
     assert client.post(f"/api/promotion/recommendations/{rb1['recommendation_id']}/approve", json={
@@ -214,6 +247,10 @@ def _run_suite(eng, app, test_db_url: str) -> None:
                 conn.execute(text(sql))
 
     # Concurrent approval -> exactly [200, 409]
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES ('S-CONC', 'S-CONC', 'dairy', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"))
+        conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES ('S-CONC', '2026-11-29', 10.00, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"))
+        conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES ('S-CONC', 'S-P5-1', '2026-11-29', 500, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"))
     rc = _emit_promo_request(eng, sku="S-CONC", category="dairy", expected_demand_units=150)
 
     def _call(_i: int) -> int:
@@ -255,6 +292,11 @@ def _run_suite(eng, app, test_db_url: str) -> None:
     assert parsed["execution_status"] == "DISABLED_NO_PROMOTION_EXECUTED"
 
     # R3: Concurrent CROSS-SKU shared category budget race (two £300 SKUs vs £500 limit -> exact [200, 409])
+    with eng.begin() as conn:
+        for _sku in ("S-RACE-A", "S-RACE-B"):
+            conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, 'bakery', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
+            conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-P5-1', '2026-11-29', 500, 'p5', 'w1-phase5') ON CONFLICT DO NOTHING"), {"sku": _sku})
     rx1 = _emit_promo_request(eng, sku="S-RACE-A", category="bakery", baseline_fulfilled_units=150, expected_demand_units=280, available_stock_units=500)
     rx2 = _emit_promo_request(eng, sku="S-RACE-B", category="bakery", baseline_fulfilled_units=150, expected_demand_units=280, available_stock_units=500)
 

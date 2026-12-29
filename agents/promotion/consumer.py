@@ -36,10 +36,19 @@ def register_promotion_subscriptions(conn: Connection) -> list[str]:
     ]
 
 
-def handle_promotion_event(conn: Connection, envelope: EventEnvelope) -> str:
+def handle_promotion_event(
+    conn: Connection,
+    envelope: EventEnvelope,
+    *,
+    allow_fixture_mode: bool = False,
+) -> str:
     payload = envelope.payload
     if not isinstance(payload, PromotionCampaignPlanRequestedPayload):
         return f"SKIPPED_WRONG_PAYLOAD:{envelope.event_id}"
+
+    # Section 3: Untrusted event payloads cannot self-authorize fixture-mode bypass.
+    if payload.fixture_mode and not allow_fixture_mode:
+        return f"UNAUTHORIZED_FIXTURE_MODE:{envelope.event_id}"
 
     wv = envelope.world_version
     if not wv:
@@ -63,8 +72,19 @@ def handle_promotion_event(conn: Connection, envelope: EventEnvelope) -> str:
         knowledge_cutoff=envelope.available_at,
         store_scope=payload.store_scope,
     )
-    # Authoritative PostgreSQL precedence: when SKU exists in core.product,
-    # DB overrides caller category, price, cost, currency, and verified funding.
+    # Authoritative PostgreSQL precedence (R01/Section 3):
+    # Only trusted callers passing allow_fixture_mode=True may run isolated fixture mode.
+    use_fixture = bool(payload.fixture_mode and allow_fixture_mode)
+    if not use_fixture:
+        if not ev.found:
+            return f"INSUFFICIENT_PRODUCT_EVIDENCE:{payload.sku}"
+        if "LOCATION_NOT_FOUND" in ev.missing_reasons:
+            return f"INSUFFICIENT_LOCATION_EVIDENCE:{payload.sku}:{payload.store_scope}"
+        if ev.regular_price is None or ev.unit_cost is None:
+            return f"INSUFFICIENT_PRICE_COST_EVIDENCE:{payload.sku}"
+        if not ev.stock_complete or ev.available_stock_units is None:
+            return f"INSUFFICIENT_INVENTORY_EVIDENCE:{payload.sku}:{payload.store_scope}"
+
     ev_ids = (f"event:{envelope.event_id}",) + ev.evidence_ids
     pm_active = payload.price_match_active or ev.price_match_active
     category = ev.category if (ev.found and ev.category is not None) else payload.category
@@ -85,7 +105,7 @@ def handle_promotion_event(conn: Connection, envelope: EventEnvelope) -> str:
                 currency=currency,
             )
     else:
-        # Isolated synthetic/unseeded fixture path (no core.product record)
+        # Explicit isolated synthetic fixture mode (payload.fixture_mode=True)
         funding = FundingTerms(
             per_unit_funding=payload.funding_per_unit,
             cap_amount=payload.funding_cap,
@@ -93,6 +113,12 @@ def handle_promotion_event(conn: Connection, envelope: EventEnvelope) -> str:
             currency=currency,
         )
     grid_map = dict(payload.grid_demand_by_discount) if payload.grid_demand_by_discount else None
+    # Authoritative stock ceiling: forged event stock can never exceed DB usable ATP (R01/D02)
+    eff_stock = (
+        min(payload.available_stock_units, ev.available_stock_units)
+        if (ev.stock_complete and ev.available_stock_units is not None)
+        else payload.available_stock_units
+    )
     st = run_promotion_agent(
         world_version=str(wv),
         scenario_id=envelope.scenario_id,
@@ -112,7 +138,7 @@ def handle_promotion_event(conn: Connection, envelope: EventEnvelope) -> str:
         unit_cost=unit_c,
         baseline_fulfilled_units=payload.baseline_fulfilled_units,
         expected_demand_units=payload.expected_demand_units,
-        available_stock_units=payload.available_stock_units,
+        available_stock_units=eff_stock,
         incremental_fixed_cost=payload.incremental_fixed_cost,
         cannibalization_cost=payload.cannibalization_cost,
         funding=funding,
@@ -136,7 +162,24 @@ def handle_promotion_event(conn: Connection, envelope: EventEnvelope) -> str:
         recommendation_count=1,
     )
     ikey = f"evt:{PROMOTION_CONSUMER_ID}:{envelope.event_id}:{rec.sku}:{rec.store_scope}"
-    _, rid = promotion_store.persist_recommendation(conn, rec, idempotency_key=ikey, correlation_id=envelope.correlation_id)
+    src_inputs = {
+        "regular_price": str(Decimal(str(reg_p)).quantize(Decimal("0.0001"))),
+        "promo_price": str(Decimal(str(payload.promo_price)).quantize(Decimal("0.0001"))),
+        "unit_cost": str(Decimal(str(unit_c)).quantize(Decimal("0.0001"))),
+        "currency": currency,
+        "funding_id": funding.funding_id,
+        "funding_verified": bool(funding.verified),
+        "funding_per_unit": str(Decimal(str(funding.per_unit_funding)).quantize(Decimal("0.0001"))),
+        "funding_cap": str(Decimal(str(funding.cap_amount)).quantize(Decimal("0.0001"))) if funding.cap_amount is not None else None,
+    }
+    _, rid = promotion_store.persist_recommendation(
+        conn,
+        rec,
+        idempotency_key=ikey,
+        correlation_id=envelope.correlation_id,
+        is_fixture=use_fixture,
+        source_inputs=src_inputs,
+    )
     promotion_store.supersede_pending_recommendations(
         conn,
         world_version=rec.world_version,

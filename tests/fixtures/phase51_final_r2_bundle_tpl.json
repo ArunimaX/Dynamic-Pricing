@@ -1,0 +1,3625 @@
+{
+  "phase": "UC4 Phase 5.1-FINAL-R1",
+  "execution_id": "e347ba3a69c2",
+  "world_version_live": "w1-r3cr4-live",
+  "agent_provenance": {
+    "direct_sql_competitive_inserts": 0,
+    "records": [
+      {
+        "case_id": "B2_BASE",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "07a56a87-4fdc-4ce9-bf38-abc3fc41f08e",
+        "sku": "R4-SKU-B2B",
+        "world_version": "w1-r4-b2b",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B2_BASE",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "2eb42bdc-4e94-41ec-b465-e17609452136",
+        "proposed_price": "8.99",
+        "sku": "R4-SKU-B2B",
+        "world_version": "w1-r4-b2b",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B2_BASE",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "775d94ff-5d33-4c6b-922f-0cf617bcb27d",
+        "sku": "R4-SKU-B2B",
+        "world_version": "w1-r4-b2b",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B2_RESV",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "36afb82a-7f72-4895-809e-dd8cdff469f5",
+        "sku": "R4-SKU-B2R",
+        "world_version": "w1-r4-b2r",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B2_RESV",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "4de52a37-91e3-4d3d-8c67-af7a4d40c3e6",
+        "proposed_price": "8.99",
+        "sku": "R4-SKU-B2R",
+        "world_version": "w1-r4-b2r",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B2_RESV",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "cabe57f2-991a-4a0f-8373-93c57fb221f8",
+        "sku": "R4-SKU-B2R",
+        "world_version": "w1-r4-b2r",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "FC_SHIFT",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "dc4d816c-1f0c-4fe9-888a-6290b8de451b",
+        "sku": "R4-SKU-FCS",
+        "world_version": "w1-r4-fcs",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "FC_SHIFT",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "17f3de2c-682f-4a9d-a750-f078921febb2",
+        "proposed_price": "8.99",
+        "sku": "R4-SKU-FCS",
+        "world_version": "w1-r4-fcs",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "FC_SHIFT",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "f29a0a79-19b2-4d5b-a079-3a338beb7457",
+        "sku": "R4-SKU-FCS",
+        "world_version": "w1-r4-fcs",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "E-funded",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "execution_kind": "ANALYTIC_GRAPH_AND_STORE",
+        "run_id": "56f5a7d9-fd58-4d79-a29f-4a3584117ed9",
+        "persisted_table": "recs.recommendation",
+        "persisted_id": "84e4359e-d7f2-4643-9b24-eb2cc0370908",
+        "action_type": "COMPETITIVE_RESPONSE",
+        "recommended_option": "HOLD",
+        "proposed_price": "10.00",
+        "sku": "R3CR1-SKU-E",
+        "world_version": "w1-r3cr1-e",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "E-unfunded",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "execution_kind": "ANALYTIC_GRAPH_AND_STORE",
+        "run_id": "0546c305-bd51-4e8e-a77b-f67dbc79be06",
+        "persisted_table": "recs.recommendation",
+        "persisted_id": "a87d0371-f4d8-4b2f-ac0a-3260ed48de7e",
+        "action_type": "COMPETITIVE_RESPONSE",
+        "recommended_option": "HOLD",
+        "proposed_price": "10.00",
+        "sku": "R3CR1-SKU-E",
+        "world_version": "w1-r3cr1-e",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "E_FUNDED",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "persisted_id": "7de29e2d-86b4-4323-9546-d9d8c482a31c",
+        "sku": "R3CR1-SKU-E-FUNDED",
+        "world_version": "w1-r3cr1-e",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "E_UNFUNDED",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "persisted_id": "2bc1a6b1-34d1-4395-bfb3-7e140b50e0a1",
+        "sku": "R3CR1-SKU-E-UNFUNDED",
+        "world_version": "w1-r3cr1-e",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G01",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.consumer.handle_commercial_event",
+        "outcome": "INSUFFICIENT_EVIDENCE:G01-NO-PROD:24d182c9-66fc-4052-8c91-2a71eaa6d0db",
+        "sku": "G01-NO-PROD",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G02",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.consumer.handle_commercial_event",
+        "outcome": "INSUFFICIENT_EVIDENCE:G02:2303cbe9-2e15-4cbd-aa71-65908337050c",
+        "sku": "G02",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G03",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "action": "VETO_STOCK",
+        "sku": "G03",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G04",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.consumer.handle_commercial_event",
+        "outcome": "INSUFFICIENT_EVIDENCE:G03:1ea6b4ce-8f3a-4753-b0e3-cbd0a5acb921",
+        "sku": "G03",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G05",
+        "agent": "commodity",
+        "entry_point": "agents.commodity.graph.run_commodity_agent",
+        "action": "INSUFFICIENT_EVIDENCE",
+        "sku": "G03",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G06",
+        "agent": "commodity",
+        "entry_point": "agents.commodity.graph.run_commodity_agent",
+        "action": "INSUFFICIENT_EVIDENCE",
+        "sku": "G03",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G07",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.consumer.handle_commercial_event",
+        "outcome": "INSUFFICIENT_EVIDENCE:G07:5012c384-0f3c-484f-86c5-3a9bf1ab8031",
+        "sku": "G07",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G08",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "outcome": "GRID_DEMAND_EVIDENCE_REQUIRED",
+        "sku": "G03",
+        "world_version": "w1-g",
+        "scenario_id": "baseline"
+      },
+      {
+        "case_id": "G09",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "183dca86-de02-4966-a082-d3184e82ec9c",
+        "sku": "R4-SKU-G09",
+        "world_version": "w1-r4-g09",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "G09",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "cab4a7a6-0bc3-4b7a-8b28-84b13337d255",
+        "proposed_price": "8.99",
+        "sku": "R4-SKU-G09",
+        "world_version": "w1-r4-g09",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "G09",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "7e0e1b5e-8036-4c04-a9cc-caccb99f9a96",
+        "sku": "R4-SKU-G09",
+        "world_version": "w1-r4-g09",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "A",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "f0f0830b-69d6-4ab2-a53c-dbd52a99d9bd",
+        "proposed_price": "8.99",
+        "option": "MATCH",
+        "sku": "R4-SKU-A",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B1",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "825ae1ff-2e17-46e5-8b69-853f3a18fbf2",
+        "proposed_price": "8.99",
+        "option": "MATCH",
+        "sku": "R4-SKU-B1",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "C",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "5ba87479-fc34-4d0e-adbb-250bc456d009",
+        "proposed_price": "8.99",
+        "option": "MATCH",
+        "sku": "R4-SKU-C",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "D",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "dcd4c381-02ca-432c-ab54-37d7b95eb2c7",
+        "proposed_price": "10.00",
+        "option": "HOLD",
+        "sku": "R4-SKU-D",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "F",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "2a73bbaa-6c0a-44c9-a265-abd235d611e6",
+        "proposed_price": "8.99",
+        "option": "MATCH",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "H",
+        "agent": "competitive",
+        "entry_point": "agents.competitive.graph.run",
+        "persisted_id": "acd34bc6-f7f7-4fdd-8878-9d299503f70d",
+        "proposed_price": "10.00",
+        "option": "HOLD",
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "A",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "de28d62b-1de4-4116-8275-1fa643f75282",
+        "sku": "R4-SKU-A",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "A",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "4a854fd8-89ce-4ee7-bdec-677a03adc728",
+        "sku": "R4-SKU-A",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B1",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "0cc22842-0375-4aad-a5f2-183549623bb0",
+        "sku": "R4-SKU-B1",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "B1",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "5a865b2a-bb41-4e82-a08e-6a411baa6870",
+        "sku": "R4-SKU-B1",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "C",
+        "agent": "commodity",
+        "entry_point": "agents.commodity.graph.run_commodity_agent",
+        "persisted_id": "5cf12c7f-6aa9-4c19-83de-390c096eb076",
+        "sku": "R4-SKU-C",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "C",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "c4959727-24a6-4272-a93c-e3d33cc446ae",
+        "sku": "R4-SKU-C",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "F",
+        "agent": "inventory",
+        "entry_point": "agents.inventory.graph.run_allocation_agent",
+        "persisted_id": "047c8019-c5bc-4757-8372-8b64f76bc4be",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "F",
+        "agent": "commodity",
+        "entry_point": "agents.commodity.graph.run_commodity_agent",
+        "persisted_id": "cff57a4e-100d-41a8-ab10-639d271f1bb5",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "F",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "action": "VETO_POLICY",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "F",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.graph.run_commercial_agent",
+        "persisted_id": "ab2de9cb-3357-4595-a625-8c1d0290a644",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "D",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "persisted_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+        "sku": "R4-SKU-D",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "D",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.consumer.handle_commercial_event",
+        "persisted_id": "a9dfceef-ad05-412f-9522-92f27ba941f8",
+        "sku": "R4-SKU-D",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "H",
+        "agent": "promotion",
+        "entry_point": "agents.promotion.graph.run_promotion_agent",
+        "persisted_id": "e4dc253d-09a3-4139-a68b-35350383caa3",
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      },
+      {
+        "case_id": "H",
+        "agent": "commercial",
+        "entry_point": "agents.commercial.consumer.handle_commercial_event",
+        "persisted_id": "fb5f4dfe-f9ba-4862-acf9-0da2ee577e94",
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29"
+      }
+    ]
+  },
+  "cases": {
+    "A": {
+      "layer_a_raw": {
+        "sku": "R4-SKU-A",
+        "world_version": "w1-r3cr4-live",
+        "store_id": "S-R4-1",
+        "category": "snacks",
+        "is_kvi": true,
+        "unit_cost": "6.0000",
+        "regular_price": "10.00",
+        "competitor_price": "9.00",
+        "on_hand": 300,
+        "active_reservation": 0,
+        "forecast_7d_units": 98,
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29",
+        "location_stock": {
+          "S-R4-1": 150,
+          "S-R4-2": 150
+        },
+        "hold_location_demand": {
+          "S-R4-1": 49,
+          "S-R4-2": 49
+        },
+        "match_location_demand": {
+          "S-R4-1": 90,
+          "S-R4-2": 90
+        },
+        "transfer_lines": [],
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "min_gross_margin_pct": "10.0"
+      },
+      "layer_c_observed": {
+        "table": "commercial.recommendation",
+        "recommendation_id": "4a854fd8-89ce-4ee7-bdec-677a03adc728",
+        "sku": "R4-SKU-A",
+        "world_version": "w1-r3cr4-live",
+        "selected_action": "MATCH_COMPETITOR",
+        "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "status": "PENDING",
+        "forecast_run_id": "914069ed-8d5c-4b2f-bb37-130b9eebcca5",
+        "commodity_ref_id": null,
+        "inventory_ref_id": "de28d62b-1de4-4116-8275-1fa643f75282",
+        "competitive_ref_id": "f0f0830b-69d6-4ab2-a53c-dbd52a99d9bd",
+        "promotion_ref_id": "",
+        "alternatives": {
+          "HOLD_CURRENT_PRICE": {
+            "price": "10.00",
+            "unit_cost": "6.0000",
+            "fulfilled": 98,
+            "contrib": "392.00",
+            "net_low": "0.00",
+            "net_high": "0.00",
+            "admissible": true,
+            "reason_codes": []
+          },
+          "MATCH_COMPETITOR": {
+            "price": "8.99",
+            "unit_cost": "6.0000",
+            "fulfilled": 180,
+            "contrib": "538.20",
+            "net_low": "170.80",
+            "net_high": "170.80",
+            "admissible": true,
+            "reason_codes": []
+          }
+        }
+      },
+      "competitive_observed": {
+        "id": "f0f0830b-69d6-4ab2-a53c-dbd52a99d9bd",
+        "run_id": "ac23aae0-e007-47de-8581-5ec5485f17dc",
+        "action_type": "COMPETITIVE_RESPONSE",
+        "proposed_price": "8.99",
+        "option": "MATCH"
+      },
+      "forecast": {
+        "run_id": "914069ed-8d5c-4b2f-bb37-130b9eebcca5",
+        "eligible_run_id": "914069ed-8d5c-4b2f-bb37-130b9eebcca5",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 14,
+        "sample_point_ids": [
+          "b491727a-2994-42e4-8050-16fcc7a03a67",
+          "f0f16a60-1e57-4ea6-a83f-d6c0034a0180",
+          "06be6e02-f2de-4181-9f9b-639d6bf129fd",
+          "f7775bcd-2f4e-42c9-ba67-8a7602624a33"
+        ]
+      },
+      "demand_response_provenance": {
+        "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+        "historical_raw": {
+          "source_table": "facts.sales_daily",
+          "window_days": 28,
+          "date_range": {
+            "start": "2026-11-02",
+            "end": "2026-11-29"
+          },
+          "days_per_store": {
+            "S-R4-1": 28,
+            "S-R4-2": 28
+          },
+          "duplicate_rows": 0,
+          "missing_dates_count": 0,
+          "daily_rows_by_store": {
+            "S-R4-1": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 7
+              }
+            ],
+            "S-R4-2": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 7
+              }
+            ]
+          },
+          "units_by_store": {
+            "S-R4-1": 196,
+            "S-R4-2": 196
+          },
+          "total_units": 392
+        },
+        "model_baseline_forecast": {
+          "source_table": "forecasting.daily_forecast",
+          "run_id": "914069ed-8d5c-4b2f-bb37-130b9eebcca5",
+          "eligible_run_id": "914069ed-8d5c-4b2f-bb37-130b9eebcca5",
+          "model_id": "seasonal_naive",
+          "model_version": "forecast-baselines@1.0.0",
+          "horizon_days": 7,
+          "point_count": 14,
+          "units_by_store": {
+            "S-R4-1": 49,
+            "S-R4-2": 49
+          },
+          "total_units": 98,
+          "persisted_points_sum": 98
+        },
+        "eligible_forecast_horizon": {
+          "origin_date": "2026-11-29",
+          "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+          "location_scope": "NATIONAL",
+          "start_date": "2026-11-30",
+          "end_date": "2026-12-06"
+        },
+        "price_response_evidence": {
+          "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+          "model_generated": false,
+          "field": "match_location_demand",
+          "units_by_store": {
+            "S-R4-1": 90,
+            "S-R4-2": 90
+          },
+          "total_units": 180,
+          "time_window": "7d_match_horizon",
+          "relationship_to_fulfilled": "input_demand_capped_by_usable_location_atp"
+        }
+      }
+    },
+    "B1": {
+      "layer_a_raw": {
+        "sku": "R4-SKU-B1",
+        "world_version": "w1-r3cr4-live",
+        "store_id": "S-R4-1",
+        "category": "snacks",
+        "is_kvi": true,
+        "unit_cost": "6.0000",
+        "regular_price": "10.00",
+        "competitor_price": "9.00",
+        "on_hand": 95,
+        "active_reservation": 0,
+        "forecast_7d_units": 98,
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29",
+        "location_stock": {
+          "S-R4-1": 49,
+          "S-R4-2": 46
+        },
+        "hold_location_demand": {
+          "S-R4-1": 49,
+          "S-R4-2": 49
+        },
+        "match_location_demand": {
+          "S-R4-1": 90,
+          "S-R4-2": 90
+        },
+        "transfer_lines": [],
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "min_gross_margin_pct": "10.0"
+      },
+      "layer_c_observed": {
+        "table": "commercial.recommendation",
+        "recommendation_id": "5a865b2a-bb41-4e82-a08e-6a411baa6870",
+        "sku": "R4-SKU-B1",
+        "world_version": "w1-r3cr4-live",
+        "selected_action": "HOLD_CURRENT_PRICE",
+        "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "status": "PENDING",
+        "forecast_run_id": "c6316178-d94c-431d-8942-728f257fc34e",
+        "commodity_ref_id": null,
+        "inventory_ref_id": "0cc22842-0375-4aad-a5f2-183549623bb0",
+        "competitive_ref_id": "825ae1ff-2e17-46e5-8b69-853f3a18fbf2",
+        "promotion_ref_id": "",
+        "alternatives": {
+          "HOLD_CURRENT_PRICE": {
+            "price": "10.00",
+            "unit_cost": "6.0000",
+            "fulfilled": 95,
+            "contrib": "380.00",
+            "net_low": "0.00",
+            "net_high": "0.00",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE"
+            ]
+          },
+          "MATCH_COMPETITOR": {
+            "price": "8.99",
+            "unit_cost": "6.0000",
+            "fulfilled": 95,
+            "contrib": "284.05",
+            "net_low": "-95.95",
+            "net_high": "-95.95",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE",
+              "NEGATIVE_NET_CONTRIBUTION"
+            ]
+          }
+        }
+      },
+      "competitive_observed": {
+        "id": "825ae1ff-2e17-46e5-8b69-853f3a18fbf2",
+        "run_id": "ac23aae0-e007-47de-8581-5ec5485f17dc",
+        "action_type": "COMPETITIVE_RESPONSE",
+        "proposed_price": "8.99",
+        "option": "MATCH"
+      },
+      "forecast": {
+        "run_id": "c6316178-d94c-431d-8942-728f257fc34e",
+        "eligible_run_id": "c6316178-d94c-431d-8942-728f257fc34e",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 14,
+        "sample_point_ids": [
+          "5967b90a-9066-45a8-a842-733c98ef2fa3",
+          "0b82be08-b839-4894-9010-312b7c1edbaf",
+          "3caf5444-bd5a-4a4f-a7e6-d9cb6f7b244c",
+          "4ac57f94-5860-433d-8f4a-6478d55cfdbf"
+        ]
+      },
+      "demand_response_provenance": {
+        "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+        "historical_raw": {
+          "source_table": "facts.sales_daily",
+          "window_days": 28,
+          "date_range": {
+            "start": "2026-11-02",
+            "end": "2026-11-29"
+          },
+          "days_per_store": {
+            "S-R4-1": 28,
+            "S-R4-2": 28
+          },
+          "duplicate_rows": 0,
+          "missing_dates_count": 0,
+          "daily_rows_by_store": {
+            "S-R4-1": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 7
+              }
+            ],
+            "S-R4-2": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 7
+              }
+            ]
+          },
+          "units_by_store": {
+            "S-R4-1": 196,
+            "S-R4-2": 196
+          },
+          "total_units": 392
+        },
+        "model_baseline_forecast": {
+          "source_table": "forecasting.daily_forecast",
+          "run_id": "c6316178-d94c-431d-8942-728f257fc34e",
+          "eligible_run_id": "c6316178-d94c-431d-8942-728f257fc34e",
+          "model_id": "seasonal_naive",
+          "model_version": "forecast-baselines@1.0.0",
+          "horizon_days": 7,
+          "point_count": 14,
+          "units_by_store": {
+            "S-R4-1": 49,
+            "S-R4-2": 49
+          },
+          "total_units": 98,
+          "persisted_points_sum": 98
+        },
+        "eligible_forecast_horizon": {
+          "origin_date": "2026-11-29",
+          "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+          "location_scope": "NATIONAL",
+          "start_date": "2026-11-30",
+          "end_date": "2026-12-06"
+        },
+        "price_response_evidence": {
+          "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+          "model_generated": false,
+          "field": "match_location_demand",
+          "units_by_store": {
+            "S-R4-1": 90,
+            "S-R4-2": 90
+          },
+          "total_units": 180,
+          "time_window": "7d_match_horizon",
+          "relationship_to_fulfilled": "input_demand_capped_by_usable_location_atp"
+        }
+      }
+    },
+    "B2_BASE": {
+      "case_id": "B2_BASE",
+      "layer_a_raw": {
+        "sku": "R4-SKU-B2B",
+        "world_version": "w1-r4-b2b",
+        "store_id": "S-R4-B2",
+        "category": "snacks",
+        "is_kvi": true,
+        "unit_cost": "6.0000",
+        "regular_price": "10.00",
+        "competitor_price": "9.00",
+        "on_hand": 180,
+        "active_reservation": 0,
+        "forecast_7d_units": 98,
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29",
+        "location_stock": {
+          "S-R4-B2": 180
+        },
+        "hold_location_demand": {
+          "S-R4-B2": 98
+        },
+        "match_location_demand": {
+          "S-R4-B2": 180
+        },
+        "transfer_lines": [],
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "min_gross_margin_pct": "10.0"
+      },
+      "forecast": {
+        "run_id": "59bf2e58-0016-44d0-8ba5-7dfc70a9274e",
+        "eligible_run_id": "59bf2e58-0016-44d0-8ba5-7dfc70a9274e",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 7,
+        "sample_point_ids": [
+          "b3835d55-b765-4fc9-bcdc-320c785dc105",
+          "0f79ac4e-6f5d-48fc-9000-e2d4e8373414",
+          "26bcb692-1d96-43c8-8835-adf9bb7ec56f",
+          "64fbb00a-b8d3-477a-9cbf-f5288f70fb42"
+        ]
+      },
+      "layer_c_observed": {
+        "table": "commercial.recommendation",
+        "recommendation_id": "775d94ff-5d33-4c6b-922f-0cf617bcb27d",
+        "sku": "R4-SKU-B2B",
+        "world_version": "w1-r4-b2b",
+        "selected_action": "MATCH_COMPETITOR",
+        "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "status": "PENDING",
+        "forecast_run_id": "59bf2e58-0016-44d0-8ba5-7dfc70a9274e",
+        "commodity_ref_id": null,
+        "inventory_ref_id": "07a56a87-4fdc-4ce9-bf38-abc3fc41f08e",
+        "competitive_ref_id": "2eb42bdc-4e94-41ec-b465-e17609452136",
+        "promotion_ref_id": "",
+        "alternatives": {
+          "HOLD_CURRENT_PRICE": {
+            "price": "10.00",
+            "unit_cost": "6.0000",
+            "fulfilled": 98,
+            "contrib": "392.00",
+            "net_low": "0.00",
+            "net_high": "0.00",
+            "admissible": true,
+            "reason_codes": []
+          },
+          "MATCH_COMPETITOR": {
+            "price": "8.99",
+            "unit_cost": "6.0000",
+            "fulfilled": 180,
+            "contrib": "538.20",
+            "net_low": "170.80",
+            "net_high": "170.80",
+            "admissible": true,
+            "reason_codes": []
+          }
+        }
+      },
+      "demand_response_provenance": {
+        "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+        "historical_raw": {
+          "source_table": "facts.sales_daily",
+          "window_days": 28,
+          "date_range": {
+            "start": "2026-11-02",
+            "end": "2026-11-29"
+          },
+          "days_per_store": {
+            "S-R4-B2": 28
+          },
+          "duplicate_rows": 0,
+          "missing_dates_count": 0,
+          "daily_rows_by_store": {
+            "S-R4-B2": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 14
+              }
+            ]
+          },
+          "units_by_store": {
+            "S-R4-B2": 392
+          },
+          "total_units": 392
+        },
+        "model_baseline_forecast": {
+          "source_table": "forecasting.daily_forecast",
+          "run_id": "59bf2e58-0016-44d0-8ba5-7dfc70a9274e",
+          "eligible_run_id": "59bf2e58-0016-44d0-8ba5-7dfc70a9274e",
+          "model_id": "seasonal_naive",
+          "model_version": "forecast-baselines@1.0.0",
+          "horizon_days": 7,
+          "point_count": 7,
+          "units_by_store": {
+            "S-R4-B2": 98
+          },
+          "total_units": 98,
+          "persisted_points_sum": 98
+        },
+        "eligible_forecast_horizon": {
+          "origin_date": "2026-11-29",
+          "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+          "location_scope": "NATIONAL",
+          "start_date": "2026-11-30",
+          "end_date": "2026-12-06"
+        },
+        "price_response_evidence": {
+          "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+          "model_generated": false,
+          "field": "match_location_demand",
+          "units_by_store": {
+            "S-R4-B2": 180
+          },
+          "total_units": 180,
+          "time_window": "7d_match_horizon",
+          "relationship_to_fulfilled": "input_demand_capped_by_usable_location_atp"
+        }
+      }
+    },
+    "B2_RESV": {
+      "case_id": "B2_RESV",
+      "layer_a_raw": {
+        "sku": "R4-SKU-B2R",
+        "world_version": "w1-r4-b2r",
+        "store_id": "S-R4-B2",
+        "category": "snacks",
+        "is_kvi": true,
+        "unit_cost": "6.0000",
+        "regular_price": "10.00",
+        "competitor_price": "9.00",
+        "on_hand": 180,
+        "active_reservation": 85,
+        "forecast_7d_units": 98,
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29",
+        "location_stock": {
+          "S-R4-B2": 95
+        },
+        "hold_location_demand": {
+          "S-R4-B2": 98
+        },
+        "match_location_demand": {
+          "S-R4-B2": 180
+        },
+        "transfer_lines": [],
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "min_gross_margin_pct": "10.0"
+      },
+      "forecast": {
+        "run_id": "9ae46146-d2d5-4e9a-8429-2935cb956731",
+        "eligible_run_id": "9ae46146-d2d5-4e9a-8429-2935cb956731",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 7,
+        "sample_point_ids": [
+          "70821224-92cb-483b-b46a-4d5be710bf77",
+          "88472eb9-21f3-4eab-b62c-f27bd4e7f3d3",
+          "85c56a4d-be8a-43cd-9b6e-8045f131e911",
+          "eb492d49-fd2b-4fe8-8076-69b37b605c31"
+        ]
+      },
+      "layer_c_observed": {
+        "table": "commercial.recommendation",
+        "recommendation_id": "cabe57f2-991a-4a0f-8373-93c57fb221f8",
+        "sku": "R4-SKU-B2R",
+        "world_version": "w1-r4-b2r",
+        "selected_action": "HOLD_CURRENT_PRICE",
+        "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "status": "PENDING",
+        "forecast_run_id": "9ae46146-d2d5-4e9a-8429-2935cb956731",
+        "commodity_ref_id": null,
+        "inventory_ref_id": "36afb82a-7f72-4895-809e-dd8cdff469f5",
+        "competitive_ref_id": "4de52a37-91e3-4d3d-8c67-af7a4d40c3e6",
+        "promotion_ref_id": "",
+        "alternatives": {
+          "HOLD_CURRENT_PRICE": {
+            "price": "10.00",
+            "unit_cost": "6.0000",
+            "fulfilled": 95,
+            "contrib": "380.00",
+            "net_low": "0.00",
+            "net_high": "0.00",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE"
+            ]
+          },
+          "MATCH_COMPETITOR": {
+            "price": "8.99",
+            "unit_cost": "6.0000",
+            "fulfilled": 95,
+            "contrib": "284.05",
+            "net_low": "-95.95",
+            "net_high": "-95.95",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE",
+              "NEGATIVE_NET_CONTRIBUTION"
+            ]
+          }
+        }
+      },
+      "demand_response_provenance": {
+        "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+        "historical_raw": {
+          "source_table": "facts.sales_daily",
+          "window_days": 28,
+          "date_range": {
+            "start": "2026-11-02",
+            "end": "2026-11-29"
+          },
+          "days_per_store": {
+            "S-R4-B2": 28
+          },
+          "duplicate_rows": 0,
+          "missing_dates_count": 0,
+          "daily_rows_by_store": {
+            "S-R4-B2": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 14
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 14
+              }
+            ]
+          },
+          "units_by_store": {
+            "S-R4-B2": 392
+          },
+          "total_units": 392
+        },
+        "model_baseline_forecast": {
+          "source_table": "forecasting.daily_forecast",
+          "run_id": "9ae46146-d2d5-4e9a-8429-2935cb956731",
+          "eligible_run_id": "9ae46146-d2d5-4e9a-8429-2935cb956731",
+          "model_id": "seasonal_naive",
+          "model_version": "forecast-baselines@1.0.0",
+          "horizon_days": 7,
+          "point_count": 7,
+          "units_by_store": {
+            "S-R4-B2": 98
+          },
+          "total_units": 98,
+          "persisted_points_sum": 98
+        },
+        "eligible_forecast_horizon": {
+          "origin_date": "2026-11-29",
+          "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+          "location_scope": "NATIONAL",
+          "start_date": "2026-11-30",
+          "end_date": "2026-12-06"
+        },
+        "price_response_evidence": {
+          "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+          "model_generated": false,
+          "field": "match_location_demand",
+          "units_by_store": {
+            "S-R4-B2": 180
+          },
+          "total_units": 180,
+          "time_window": "7d_match_horizon",
+          "relationship_to_fulfilled": "input_demand_capped_by_usable_location_atp"
+        }
+      }
+    },
+    "C": {
+      "layer_a_raw": {
+        "sku": "R4-SKU-C",
+        "world_version": "w1-r3cr4-live",
+        "store_id": "S-R4-1",
+        "category": "snacks",
+        "is_kvi": true,
+        "unit_cost": "6.0000",
+        "regular_price": "10.00",
+        "competitor_price": "9.00",
+        "on_hand": 300,
+        "active_reservation": 0,
+        "forecast_7d_units": 98,
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29",
+        "location_stock": {
+          "S-R4-1": 150,
+          "S-R4-2": 150
+        },
+        "hold_location_demand": {
+          "S-R4-1": 49,
+          "S-R4-2": 49
+        },
+        "match_location_demand": {
+          "S-R4-1": 90,
+          "S-R4-2": 90
+        },
+        "transfer_lines": [],
+        "kvi_halo_margin_per_extra_unit": "0.00",
+        "min_gross_margin_pct": "10.0"
+      },
+      "commodity_layer_a_raw": {
+        "old_quote_price": "2500.00",
+        "new_quote_price": "3400.00",
+        "old_unit": "tonne",
+        "new_unit": "tonne",
+        "fx_rate": "0.8000",
+        "material_qty_per_unit": "4.0000",
+        "yield_factor": "1.0",
+        "exposure_fraction": "0.8000",
+        "hedged_fraction": "0.2000",
+        "fixed_price_fraction": "0.0000",
+        "supplier_pass_through": "1.0000",
+        "previous_unit_cost": "6.0000"
+      },
+      "commodity_observed": {
+        "old_quote_id": "bb5848e7-948d-49de-a3fa-30b62308984b",
+        "new_quote_id": "bbcedcbc-b676-46d7-83c9-dc2259801583",
+        "estimate_id": "5cf12c7f-6aa9-4c19-83de-390c096eb076",
+        "old_gbp_kg": "2.0000",
+        "new_gbp_kg": "2.7200",
+        "projected_unit_cost": "8.3040"
+      },
+      "competitive_observed": {
+        "id": "5ba87479-fc34-4d0e-adbb-250bc456d009",
+        "run_id": "ac23aae0-e007-47de-8581-5ec5485f17dc",
+        "action_type": "COMPETITIVE_RESPONSE",
+        "proposed_price": "8.99",
+        "option": "MATCH"
+      },
+      "layer_c_observed": {
+        "table": "commercial.recommendation",
+        "recommendation_id": "c4959727-24a6-4272-a93c-e3d33cc446ae",
+        "sku": "R4-SKU-C",
+        "world_version": "w1-r3cr4-live",
+        "selected_action": "HOLD_CURRENT_PRICE",
+        "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "status": "PENDING",
+        "forecast_run_id": "82f5b2d6-1afc-45c1-936b-6c65afedf259",
+        "commodity_ref_id": "5cf12c7f-6aa9-4c19-83de-390c096eb076",
+        "inventory_ref_id": null,
+        "competitive_ref_id": "5ba87479-fc34-4d0e-adbb-250bc456d009",
+        "promotion_ref_id": "",
+        "alternatives": {
+          "HOLD_CURRENT_PRICE": {
+            "price": "10.00",
+            "unit_cost": "8.3040",
+            "fulfilled": 98,
+            "contrib": "166.21",
+            "net_low": "0.00",
+            "net_high": "0.00",
+            "admissible": true,
+            "reason_codes": []
+          },
+          "MATCH_COMPETITOR": {
+            "price": "8.99",
+            "unit_cost": "8.3040",
+            "fulfilled": 180,
+            "contrib": "123.48",
+            "net_low": "-42.73",
+            "net_high": "-42.73",
+            "admissible": false,
+            "reason_codes": [
+              "BELOW_MARGIN_FLOOR",
+              "NEGATIVE_NET_CONTRIBUTION"
+            ]
+          }
+        }
+      },
+      "forecast": {
+        "run_id": "82f5b2d6-1afc-45c1-936b-6c65afedf259",
+        "eligible_run_id": "82f5b2d6-1afc-45c1-936b-6c65afedf259",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 14,
+        "sample_point_ids": [
+          "3bfb19fc-a59d-4ded-a0c7-29ba9973e92d",
+          "c580018f-4376-4232-a849-f5191ffb6926",
+          "067088d4-62a7-4c03-918b-c92eb52a8117",
+          "6e871bef-3ef6-4a7f-9dc1-9d32c9310853"
+        ]
+      },
+      "demand_response_provenance": {
+        "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+        "historical_raw": {
+          "source_table": "facts.sales_daily",
+          "window_days": 28,
+          "date_range": {
+            "start": "2026-11-02",
+            "end": "2026-11-29"
+          },
+          "days_per_store": {
+            "S-R4-1": 28,
+            "S-R4-2": 28
+          },
+          "duplicate_rows": 0,
+          "missing_dates_count": 0,
+          "daily_rows_by_store": {
+            "S-R4-1": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 7
+              }
+            ],
+            "S-R4-2": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 7
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 7
+              }
+            ]
+          },
+          "units_by_store": {
+            "S-R4-1": 196,
+            "S-R4-2": 196
+          },
+          "total_units": 392
+        },
+        "model_baseline_forecast": {
+          "source_table": "forecasting.daily_forecast",
+          "run_id": "82f5b2d6-1afc-45c1-936b-6c65afedf259",
+          "eligible_run_id": "82f5b2d6-1afc-45c1-936b-6c65afedf259",
+          "model_id": "seasonal_naive",
+          "model_version": "forecast-baselines@1.0.0",
+          "horizon_days": 7,
+          "point_count": 14,
+          "units_by_store": {
+            "S-R4-1": 49,
+            "S-R4-2": 49
+          },
+          "total_units": 98,
+          "persisted_points_sum": 98
+        },
+        "eligible_forecast_horizon": {
+          "origin_date": "2026-11-29",
+          "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+          "location_scope": "NATIONAL",
+          "start_date": "2026-11-30",
+          "end_date": "2026-12-06"
+        },
+        "price_response_evidence": {
+          "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+          "model_generated": false,
+          "field": "match_location_demand",
+          "units_by_store": {
+            "S-R4-1": 90,
+            "S-R4-2": 90
+          },
+          "total_units": 180,
+          "time_window": "7d_match_horizon",
+          "relationship_to_fulfilled": "input_demand_capped_by_usable_location_atp"
+        }
+      }
+    },
+    "D": {
+      "layer_a_raw": {
+        "sku": "R4-SKU-D",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "regular_price": "10.00",
+        "promo_price": "9.00",
+        "unit_cost": "6.0050",
+        "baseline_units": 80,
+        "expected_demand": 150,
+        "available_stock": 500,
+        "fixed_cost": "20.00",
+        "funding_id": "2485a620-344c-49aa-a74b-9af237288048",
+        "funding_per_unit": "0.20",
+        "funding_cap": "50.00",
+        "funding_verified": true
+      },
+      "layer_b_expected": {
+        "fulfilled_units": 150,
+        "unmet_demand_units": 0,
+        "revenue": "1350.00",
+        "funding_applied": "30.00",
+        "baseline_contribution": "319.60",
+        "net_contribution": "459.25",
+        "delta_vs_baseline": "139.65",
+        "budget_exposure": "170.00",
+        "break_even_units": 107
+      },
+      "forecast": {
+        "run_id": "84c0d091-0077-4fa2-aa23-3d3ac70b05cb",
+        "eligible_run_id": "84c0d091-0077-4fa2-aa23-3d3ac70b05cb",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 14,
+        "sample_point_ids": [
+          "df32f048-cd34-4e30-886a-02fbcdae47f6",
+          "fa492879-76cc-42c4-8e8e-af41a0dbbd77",
+          "197ded1d-c969-4898-98f5-0f48b3a75c52",
+          "9c5fe05b-6d94-4599-a258-9886d34edc9b"
+        ]
+      },
+      "layer_c_observed": {
+        "promotion": {
+          "table": "promotion.recommendation",
+          "recommendation_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+          "sku": "R4-SKU-D",
+          "world_version": "w1-r3cr4-live",
+          "campaign_revision": 1,
+          "action": "ESCALATE_REVIEW",
+          "status": "APPROVED",
+          "regular_price": "10.00",
+          "promo_price": "9.00",
+          "net_contribution": "459.25",
+          "delta_vs_baseline": "139.65",
+          "fixed_cost": "20.00",
+          "funding_applied": "30.00",
+          "available_stock_units": 500,
+          "fulfilled_units": 150,
+          "break_even_units": 107,
+          "requires_escalation": true,
+          "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+          "content_checksum": "f7f67fe1ede1dd9b0c0533cb51f9f883708a13cfe047f0bd5f22edbe3139fd5d",
+          "reservation_amount": "170.00",
+          "reservation_status": "RESERVED",
+          "decision_count": 1,
+          "decision_id": "2d0fc227-6165-449b-8f97-17226815344f",
+          "decision_outcome": "APPROVED",
+          "decided_by": "simulated:demo.category.director",
+          "decided_role": "category_director"
+        },
+        "commercial": {
+          "table": "commercial.recommendation",
+          "recommendation_id": "a9dfceef-ad05-412f-9522-92f27ba941f8",
+          "sku": "R4-SKU-D",
+          "world_version": "w1-r3cr4-live",
+          "selected_action": "PROMOTE",
+          "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+          "status": "PENDING",
+          "forecast_run_id": "84c0d091-0077-4fa2-aa23-3d3ac70b05cb",
+          "commodity_ref_id": null,
+          "inventory_ref_id": null,
+          "competitive_ref_id": "dcd4c381-02ca-432c-ab54-37d7b95eb2c7",
+          "promotion_ref_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+          "alternatives": {
+            "HOLD_CURRENT_PRICE": {
+              "price": "10.00",
+              "unit_cost": "6.0050",
+              "fulfilled": 98,
+              "contrib": "391.51",
+              "net_low": "0.00",
+              "net_high": "0.00",
+              "admissible": true,
+              "reason_codes": []
+            },
+            "PROMOTE": {
+              "price": "9.00",
+              "unit_cost": "6.0050",
+              "fulfilled": 150,
+              "contrib": "449.25",
+              "net_low": "67.74",
+              "net_high": "67.74",
+              "admissible": true,
+              "reason_codes": [
+                "PROMOTION_EVIDENCE_CONSUMED",
+                "PROMOTION_REQUIRES_ESCALATION"
+              ]
+            }
+          }
+        }
+      },
+      "approval_state": {
+        "promotion_status": "APPROVED",
+        "decision_count": 1,
+        "decision_id": "2d0fc227-6165-449b-8f97-17226815344f",
+        "decision_outcome": "APPROVED",
+        "decided_by": "simulated:demo.category.director",
+        "decided_role": "category_director",
+        "requires_escalation": true,
+        "reservation_status": "RESERVED",
+        "reservation_amount": "170.00",
+        "outbox_event_id": "fee9f907-d3da-4136-b625-7bb5eba55933",
+        "outbox_event_type": "promotion.recommendation.decided.v1",
+        "delivery_id": "1cb8ab1a-8703-48c1-8474-324403b11f82",
+        "delivery_status": "SUCCEEDED",
+        "consumer_id": "commercial_decision_agent.v1",
+        "receipt_count": 1,
+        "receipt_effect_ref": "COMM_REC:a9dfceef-ad05-412f-9522-92f27ba941f8",
+        "downstream_comm_id": "a9dfceef-ad05-412f-9522-92f27ba941f8",
+        "downstream_comm_promotion_ref_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+        "downstream_comm_action": "PROMOTE",
+        "audit_valid": true,
+        "audit_rows": 16
+      }
+    },
+    "E": {
+      "case_id": "E",
+      "funded": {
+        "layer_a": {
+          "regular_price": "10.00",
+          "promo_price": "9.00",
+          "unit_cost": "6.0050",
+          "baseline_units": 80,
+          "expected_demand": 150,
+          "available_stock": 500,
+          "fixed_cost": "130.00",
+          "funding_per_unit": "0.20",
+          "funding_cap": "50.00",
+          "funding_verified": true
+        },
+        "layer_b": {
+          "fulfilled_units": 150,
+          "unmet_demand_units": 0,
+          "revenue": "1350.00",
+          "funding_applied": "30.00",
+          "baseline_contribution": "319.60",
+          "net_contribution": "349.25",
+          "delta_vs_baseline": "29.65",
+          "budget_exposure": "280.00",
+          "break_even_units": 141
+        },
+        "layer_c": {
+          "table": "promotion.recommendation",
+          "recommendation_id": "7de29e2d-86b4-4323-9546-d9d8c482a31c",
+          "sku": "R3CR1-SKU-E-FUNDED",
+          "action": "ESCALATE_REVIEW",
+          "status": "PENDING",
+          "regular_price": "10.00",
+          "promo_price": "9.00",
+          "net_contribution": "349.25",
+          "delta_vs_baseline": "29.65",
+          "fixed_cost": "130.00",
+          "funding_applied": "30.00",
+          "available_stock_units": 500,
+          "fulfilled_units": 150,
+          "break_even_units": 141,
+          "requires_escalation": true,
+          "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+          "content_checksum": "7cc74c1427ed85e67dbe822d1f0094ae2ad063a5f6f9b18969c7239bcc24710e",
+          "reservation_amount": "280.00",
+          "reservation_status": "RESERVED"
+        },
+        "stale_code": "STALE_FUNDING_EVIDENCE",
+        "stale_dec_cnt": 0
+      },
+      "unfunded": {
+        "layer_a": {
+          "regular_price": "10.00",
+          "promo_price": "9.00",
+          "unit_cost": "6.0050",
+          "baseline_units": 80,
+          "expected_demand": 150,
+          "available_stock": 500,
+          "fixed_cost": "130.00",
+          "funding_per_unit": "0.20",
+          "funding_cap": "50.00",
+          "funding_verified": false
+        },
+        "layer_b": {
+          "fulfilled_units": 150,
+          "unmet_demand_units": 0,
+          "revenue": "1350.00",
+          "funding_applied": "0.00",
+          "baseline_contribution": "319.60",
+          "net_contribution": "319.25",
+          "delta_vs_baseline": "-0.35",
+          "budget_exposure": "280.00",
+          "break_even_units": 151
+        },
+        "layer_c": {
+          "table": "promotion.recommendation",
+          "recommendation_id": "2bc1a6b1-34d1-4395-bfb3-7e140b50e0a1",
+          "sku": "R3CR1-SKU-E-UNFUNDED",
+          "action": "RETAIN_BASELINE",
+          "status": "PENDING",
+          "regular_price": "10.00",
+          "promo_price": "9.00",
+          "net_contribution": "319.25",
+          "delta_vs_baseline": "-0.35",
+          "fixed_cost": "130.00",
+          "funding_applied": "0.00",
+          "available_stock_units": 500,
+          "fulfilled_units": 150,
+          "break_even_units": 151,
+          "requires_escalation": false,
+          "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+          "content_checksum": "02fb1defd17da0e97239087fc91e6bb0a4823a775c43d90717c86880fa717cfc",
+          "reservation_amount": null,
+          "reservation_status": null
+        },
+        "stale_code": null,
+        "stale_dec_cnt": 0
+      },
+      "oracle": {
+        "case_id": "E",
+        "all_passed": true,
+        "total_checks": 7,
+        "passed_checks": 7,
+        "failed_checks": [],
+        "checks": [
+          {
+            "check_id": "FUNDED_ACTION",
+            "case_id": "E",
+            "expected": "ESCALATE_REVIEW",
+            "observed": "ESCALATE_REVIEW",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          },
+          {
+            "check_id": "FUNDED_DELTA",
+            "case_id": "E",
+            "expected": "29.65",
+            "observed": "29.65",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          },
+          {
+            "check_id": "UNFUNDED_ACTION",
+            "case_id": "E",
+            "expected": "RETAIN_BASELINE",
+            "observed": "RETAIN_BASELINE",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          },
+          {
+            "check_id": "UNFUNDED_DELTA",
+            "case_id": "E",
+            "expected": "-0.35",
+            "observed": "-0.35",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          },
+          {
+            "check_id": "STALE_APPROVAL_CODE",
+            "case_id": "E",
+            "expected": "STALE_FUNDING_EVIDENCE",
+            "observed": "STALE_FUNDING_EVIDENCE",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          },
+          {
+            "check_id": "STALE_DECISION_COUNT",
+            "case_id": "E",
+            "expected": "0",
+            "observed": "0",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          },
+          {
+            "check_id": "SINGLE_VARIABLE_ISOLATED",
+            "case_id": "E",
+            "expected": "True",
+            "observed": "['funding_verified']",
+            "passed": true,
+            "rule": "",
+            "raw_inputs": "",
+            "observed_source": "",
+            "detail": ""
+          }
+        ]
+      }
+    },
+    "F": {
+      "layer_a_raw": {
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "store_id": "S-R4-1",
+        "category": "snacks",
+        "is_kvi": true,
+        "unit_cost": "6.0000",
+        "regular_price": "10.00",
+        "competitor_price": "9.00",
+        "on_hand": 128,
+        "active_reservation": 0,
+        "forecast_7d_units": 98,
+        "scenario_id": "baseline",
+        "business_date": "2026-11-29",
+        "location_stock": {
+          "S-R4-1": 120,
+          "S-R4-2": 8
+        },
+        "hold_location_demand": {
+          "S-R4-1": 70,
+          "S-R4-2": 28
+        },
+        "match_location_demand": {
+          "S-R4-1": 100,
+          "S-R4-2": 50
+        },
+        "transfer_lines": [
+          [
+            "S-R4-1",
+            "S-R4-2",
+            20
+          ]
+        ],
+        "transfer_unit_cost_low": "0.12",
+        "transfer_unit_cost_high": "0.32",
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "min_gross_margin_pct": "10.0"
+      },
+      "commodity_layer_a_raw": {
+        "old_quote_price": "2500.00",
+        "new_quote_price": "2625.00",
+        "old_unit": "tonne",
+        "new_unit": "tonne",
+        "fx_rate": "0.8000",
+        "material_qty_per_unit": "1.0000",
+        "yield_factor": "1.0",
+        "exposure_fraction": "0.8000",
+        "hedged_fraction": "0.2000",
+        "fixed_price_fraction": "0.0000",
+        "supplier_pass_through": "1.0000",
+        "previous_unit_cost": "6.0000"
+      },
+      "commodity_estimate_id": "cff57a4e-100d-41a8-ab10-639d271f1bb5",
+      "inventory_observed": {
+        "recommendation_id": "047c8019-c5bc-4757-8372-8b64f76bc4be",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "source_location_id": "S-R4-1",
+        "destination_location_id": "S-R4-2",
+        "action_type": "TRANSFER",
+        "proposed_qty": 20
+      },
+      "competitive_observed": {
+        "id": "2a73bbaa-6c0a-44c9-a265-abd235d611e6",
+        "run_id": "ac23aae0-e007-47de-8581-5ec5485f17dc",
+        "action_type": "COMPETITIVE_RESPONSE",
+        "proposed_price": "8.99",
+        "option": "MATCH"
+      },
+      "promo_veto_action": "VETO_POLICY",
+      "forecast": {
+        "run_id": "121c8144-99bf-4cda-b546-b3007022f00b",
+        "eligible_run_id": "121c8144-99bf-4cda-b546-b3007022f00b",
+        "status": "CREATED",
+        "model_id": "seasonal_naive",
+        "model_version": "forecast-baselines@1.0.0",
+        "origin_date": "2026-11-29",
+        "horizon_days": 7,
+        "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+        "point_count": 14,
+        "sample_point_ids": [
+          "c953240e-5bc0-4ac5-8bef-0010cea0f693",
+          "4d47fa2f-7949-4234-891f-d35ba95e35a3",
+          "69b77c3d-b59f-4a61-bb73-cb56da7abc4e",
+          "ee51b88c-28d2-4bf1-895c-4c327e16cfba"
+        ]
+      },
+      "layer_c_observed": {
+        "table": "commercial.recommendation",
+        "recommendation_id": "ab2de9cb-3357-4595-a625-8c1d0290a644",
+        "sku": "R4-SKU-F",
+        "world_version": "w1-r3cr4-live",
+        "selected_action": "HOLD_WITH_TRANSFER",
+        "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "status": "PENDING",
+        "forecast_run_id": "121c8144-99bf-4cda-b546-b3007022f00b",
+        "commodity_ref_id": "cff57a4e-100d-41a8-ab10-639d271f1bb5",
+        "inventory_ref_id": "047c8019-c5bc-4757-8372-8b64f76bc4be",
+        "competitive_ref_id": "2a73bbaa-6c0a-44c9-a265-abd235d611e6",
+        "promotion_ref_id": "",
+        "alternatives": {
+          "HOLD_CURRENT_PRICE": {
+            "price": "10.00",
+            "unit_cost": "6.0800",
+            "fulfilled": 78,
+            "contrib": "305.76",
+            "net_low": "0.00",
+            "net_high": "0.00",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE"
+            ]
+          },
+          "HOLD_WITH_TRANSFER": {
+            "price": "10.00",
+            "unit_cost": "6.0800",
+            "fulfilled": 98,
+            "contrib": "384.16",
+            "net_low": "78.00",
+            "net_high": "82.00",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_INTERVENTION_SAME_PRICE"
+            ]
+          },
+          "MATCH_COMPETITOR": {
+            "price": "8.99",
+            "unit_cost": "6.0800",
+            "fulfilled": 108,
+            "contrib": "314.28",
+            "net_low": "17.52",
+            "net_high": "17.52",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE"
+            ]
+          },
+          "MATCH_WITH_TRANSFER": {
+            "price": "8.99",
+            "unit_cost": "6.0800",
+            "fulfilled": 128,
+            "contrib": "372.48",
+            "net_low": "75.32",
+            "net_high": "79.32",
+            "admissible": true,
+            "reason_codes": [
+              "INVENTORY_SHORTAGE"
+            ]
+          }
+        }
+      },
+      "demand_response_provenance": {
+        "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+        "historical_raw": {
+          "source_table": "facts.sales_daily",
+          "window_days": 28,
+          "date_range": {
+            "start": "2026-11-02",
+            "end": "2026-11-29"
+          },
+          "days_per_store": {
+            "S-R4-1": 28,
+            "S-R4-2": 28
+          },
+          "duplicate_rows": 0,
+          "missing_dates_count": 0,
+          "daily_rows_by_store": {
+            "S-R4-1": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 10
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 10
+              }
+            ],
+            "S-R4-2": [
+              {
+                "sales_date": "2026-11-02",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-03",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-04",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-05",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-06",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-07",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-08",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-09",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-10",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-11",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-12",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-13",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-14",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-15",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-16",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-17",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-18",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-19",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-20",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-21",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-22",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-23",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-24",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-25",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-26",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-27",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-28",
+                "units": 4
+              },
+              {
+                "sales_date": "2026-11-29",
+                "units": 4
+              }
+            ]
+          },
+          "units_by_store": {
+            "S-R4-1": 280,
+            "S-R4-2": 112
+          },
+          "total_units": 392
+        },
+        "model_baseline_forecast": {
+          "source_table": "forecasting.daily_forecast",
+          "run_id": "121c8144-99bf-4cda-b546-b3007022f00b",
+          "eligible_run_id": "121c8144-99bf-4cda-b546-b3007022f00b",
+          "model_id": "seasonal_naive",
+          "model_version": "forecast-baselines@1.0.0",
+          "horizon_days": 7,
+          "point_count": 14,
+          "units_by_store": {
+            "S-R4-1": 70,
+            "S-R4-2": 28
+          },
+          "total_units": 98,
+          "persisted_points_sum": 98
+        },
+        "eligible_forecast_horizon": {
+          "origin_date": "2026-11-29",
+          "knowledge_cutoff": "2026-11-29T23:59:59+00:00",
+          "location_scope": "NATIONAL",
+          "start_date": "2026-11-30",
+          "end_date": "2026-12-06"
+        },
+        "price_response_evidence": {
+          "source_kind": "EXPLICIT_SCENARIO_ASSUMPTION",
+          "model_generated": false,
+          "field": "match_location_demand",
+          "units_by_store": {
+            "S-R4-1": 100,
+            "S-R4-2": 50
+          },
+          "total_units": 150,
+          "time_window": "7d_match_horizon",
+          "relationship_to_fulfilled": "input_demand_capped_by_usable_location_atp"
+        }
+      }
+    },
+    "G": {
+      "case_id": "G",
+      "subcases": {
+        "G01": {
+          "entry_point": "agents.commercial.consumer.handle_commercial_event",
+          "outcome": "INSUFFICIENT_EVIDENCE:G01-NO-PROD:24d182c9-66fc-4052-8c91-2a71eaa6d0db",
+          "state_delta": {
+            "actionable_comm_recs": 0,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 0
+          }
+        },
+        "G02": {
+          "entry_point": "agents.commercial.consumer.handle_commercial_event",
+          "outcome": "INSUFFICIENT_EVIDENCE:G02:2303cbe9-2e15-4cbd-aa71-65908337050c",
+          "non_target_inputs": {
+            "product_present": true,
+            "stock_all_stores": true,
+            "eligible_forecast_present": true,
+            "competitor_price_present": true
+          },
+          "other_inputs_present": true,
+          "missing_only": "facts.our_price",
+          "state_delta": {
+            "actionable_comm_recs": 0,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 0
+          }
+        },
+        "G03": {
+          "stock_complete": false,
+          "missing_locations": [
+            "S-G1",
+            "S-G2"
+          ],
+          "consumer_outcome": "INSUFFICIENT_EVIDENCE:G03:44b62c7d-f48b-45a5-a5eb-b1043a843dc9",
+          "promo_action": "VETO_STOCK",
+          "state_delta": {
+            "actionable_comm_recs": 0,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 0
+          }
+        },
+        "G04": {
+          "stock_complete": false,
+          "missing_locations": [
+            "S-G2"
+          ],
+          "consumer_outcome": "INSUFFICIENT_EVIDENCE:G03:1ea6b4ce-8f3a-4753-b0e3-cbd0a5acb921",
+          "state_delta": {
+            "actionable_comm_recs": 0,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 0
+          }
+        },
+        "G05": {
+          "raw_stale_quote_passed_to_prod": true,
+          "quote_id": "485879f7-55f8-426d-8bb8-33fcfaaa743c",
+          "filtered_status": "STALE",
+          "quarantine_reasons": [
+            "STALE_QUOTE_AGE_28D"
+          ],
+          "eligible_after_filter": 0,
+          "agent_action": "INSUFFICIENT_EVIDENCE",
+          "positive_control_action": "SUPPLIER_RENEGOTIATION_OPPORTUNITY"
+        },
+        "G06": {
+          "valid_quote_passed": true,
+          "agent_action": "INSUFFICIENT_EVIDENCE",
+          "positive_control_action": "SUPPLIER_RENEGOTIATION_OPPORTUNITY"
+        },
+        "G07": {
+          "eligible_forecast_run": null,
+          "consumer_outcome": "INSUFFICIENT_EVIDENCE:G07:5012c384-0f3c-484f-86c5-3a9bf1ab8031",
+          "non_target_inputs": {
+            "product_present": true,
+            "stock_all_stores": true,
+            "competitive_rec_present": true,
+            "regular_price_present": true
+          },
+          "other_inputs_present": true,
+          "missing_only": "eligible_forecast_before_cutoff",
+          "state_delta": {
+            "actionable_comm_recs": 0,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 0
+          }
+        },
+        "G08": {
+          "missing_response_rejected": true,
+          "error": "GRID_DEMAND_EVIDENCE_REQUIRED: explicit scoped demand map required when generate_grid=True",
+          "positive_control_action": "ESCALATE_REVIEW"
+        },
+        "fabricated_comm_recs": 0,
+        "fabricated_reservations": 0,
+        "G09": {
+          "selected_action": "MATCH_COMPETITOR",
+          "recommendation_id": "7e0e1b5e-8036-4c04-a9cc-caccb99f9a96"
+        }
+      },
+      "matched_restoration": {
+        "G02_RESTORED": {
+          "before_sku": "G02",
+          "after_sku": "G02",
+          "world_version": "w1-final-r1-mr",
+          "scenario_id": "baseline",
+          "restored_input": "facts.our_price",
+          "before_demand_basis": "PERSISTED_FORECAST_BY_STORE",
+          "before_outcome": "INSUFFICIENT_EVIDENCE:G02:03f2ad9c-59cc-402f-b4b5-83c9c11d1da4",
+          "before_reason_codes": [
+            "MISSING_OUR_PRICE:G02",
+            "MISSING_VALIDATED_COMPETITIVE_REC:G02:w1-final-r1-mr"
+          ],
+          "abstained_before_restore": true,
+          "after_demand_basis": "PERSISTED_FORECAST_BY_STORE",
+          "competitive_rec_id": "20a71aa2-ad25-4a2a-87f2-bb808ed312d5",
+          "forecast_run_id": "a32a2348-e9e3-45e7-a0b1-2c454e90cf0f",
+          "restored_resource_id": "e3bd38d6-0d42-4ab7-80bc-7622cd3bea28",
+          "selected_action": "MATCH_COMPETITOR",
+          "state_delta": {
+            "actionable_comm_recs": 1,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 1
+          },
+          "sql_readback": {
+            "recommendation_id": "e3bd38d6-0d42-4ab7-80bc-7622cd3bea28",
+            "sku": "G02",
+            "world_version": "w1-final-r1-mr",
+            "scenario_id": "baseline",
+            "selected_action": "MATCH_COMPETITOR",
+            "competitive_ref_id": "20a71aa2-ad25-4a2a-87f2-bb808ed312d5",
+            "forecast_run_id": "a32a2348-e9e3-45e7-a0b1-2c454e90cf0f",
+            "demand_basis": "PERSISTED_FORECAST_BY_STORE"
+          }
+        },
+        "G07_RESTORED": {
+          "before_sku": "G07",
+          "after_sku": "G07",
+          "world_version": "w1-final-r1-mr",
+          "scenario_id": "baseline",
+          "restored_input": "eligible_forecast_and_sales_daily_le_bdate",
+          "before_demand_basis": "MISSING_DEMAND_EVIDENCE",
+          "before_outcome": "INSUFFICIENT_EVIDENCE:G07:a30735e3-094e-4635-820d-cb3d7347d922",
+          "before_reason_codes": [
+            "MISSING_VALIDATED_COMPETITIVE_REC:G07:w1-final-r1-mr",
+            "MISSING_DEMAND:G07:NATIONAL"
+          ],
+          "abstained_before_restore": true,
+          "after_demand_basis": "PERSISTED_FORECAST_BY_STORE",
+          "competitive_rec_id": "cc85b047-1a66-4724-981e-eaf12ee0cf5b",
+          "forecast_run_id": "05f76248-6137-44bc-bf7e-2538652ae6d6",
+          "restored_resource_id": "c400e29f-3229-4f79-95bd-f3f83bbab81e",
+          "selected_action": "MATCH_COMPETITOR",
+          "state_delta": {
+            "actionable_comm_recs": 1,
+            "promo_recs": 0,
+            "decisions": 0,
+            "reservations": 0,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 1
+          },
+          "sql_readback": {
+            "recommendation_id": "c400e29f-3229-4f79-95bd-f3f83bbab81e",
+            "sku": "G07",
+            "world_version": "w1-final-r1-mr",
+            "scenario_id": "baseline",
+            "selected_action": "MATCH_COMPETITOR",
+            "competitive_ref_id": "cc85b047-1a66-4724-981e-eaf12ee0cf5b",
+            "forecast_run_id": "05f76248-6137-44bc-bf7e-2538652ae6d6",
+            "demand_basis": "PERSISTED_FORECAST_BY_STORE"
+          }
+        },
+        "G07_FALLBACK_POLICY_DOC": {
+          "sku": "G07-FB",
+          "world_version": "w1-final-r1-mr",
+          "demand_basis": "TRAILING_7D_FALLBACK",
+          "selected_action": "HOLD_CURRENT_PRICE",
+          "note": "With trailing 7d sales_daily present and no eligible forecast, production legitimately uses TRAILING_7D_FALLBACK."
+        },
+        "G03_G04_RESTORED": {
+          "before_sku": "G03",
+          "after_sku": "G03",
+          "world_version": "w1-final-r1-mr",
+          "scenario_id": "baseline",
+          "restored_input": "facts.stock_snapshot (S-MR1 + S-MR2)",
+          "stock_complete_g03_before": false,
+          "missing_locations_g03_before": [
+            "S-MR1",
+            "S-MR2"
+          ],
+          "stock_complete_g04_before": false,
+          "missing_locations_g04_before": [
+            "S-MR2"
+          ],
+          "stock_complete_after": true,
+          "inventory_rows_by_store": {
+            "S-MR1": 150,
+            "S-MR2": 150
+          },
+          "evidence_loader_stock_units": 300,
+          "after_available_stock_units": 300,
+          "restored_resource_id": "a74975f0-dec6-487b-b085-abb6c69d2488",
+          "promo_action": "ESCALATE_REVIEW",
+          "state_delta": {
+            "actionable_comm_recs": 0,
+            "promo_recs": 1,
+            "decisions": 0,
+            "reservations": 1,
+            "commitments": 0,
+            "outbox_events": 0,
+            "receipts": 0,
+            "audit_rows": 1
+          },
+          "sql_readback": {
+            "recommendation_id": "a74975f0-dec6-487b-b085-abb6c69d2488",
+            "sku": "G03",
+            "world_version": "w1-final-r1-mr",
+            "scenario_id": "baseline",
+            "action": "ESCALATE_REVIEW",
+            "available_stock_units": 300
+          }
+        }
+      }
+    },
+    "H": {
+      "w1": {
+        "recovered": 0,
+        "claimed": 1,
+        "succeeded": 0,
+        "retry_wait": 1,
+        "dead_letter": 0,
+        "stale_rejected": 0
+      },
+      "w2": {
+        "recovered": 0,
+        "claimed": 1,
+        "succeeded": 1,
+        "retry_wait": 0,
+        "dead_letter": 0,
+        "stale_rejected": 0
+      },
+      "w3": {
+        "recovered": 0,
+        "claimed": 1,
+        "succeeded": 1,
+        "retry_wait": 0,
+        "dead_letter": 0,
+        "stale_rejected": 0
+      },
+      "after_fail_comm_count": 0,
+      "final_comm_count": 1,
+      "downstream_comm_id": "fb5f4dfe-f9ba-4862-acf9-0da2ee577e94",
+      "final_receipt_count": 1,
+      "receipt_effect_ref": "COMM_REC:fb5f4dfe-f9ba-4862-acf9-0da2ee577e94",
+      "stale_code": "STALE_UNIT_COST_CHANGED",
+      "revised_v2_unit_cost": "7.2500",
+      "v1_layer_a_raw": {
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "regular_price": "10.00",
+        "promo_price": "9.00",
+        "unit_cost": "6.0000",
+        "baseline_units": 80,
+        "expected_demand": 150,
+        "available_stock": 300,
+        "fixed_cost": "20.00",
+        "funding_per_unit": "0.00",
+        "funding_cap": null,
+        "funding_verified": false
+      },
+      "v2_layer_a_raw": {
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "regular_price": "10.00",
+        "promo_price": "9.00",
+        "unit_cost": "7.2500",
+        "baseline_units": 80,
+        "expected_demand": 150,
+        "available_stock": 300,
+        "fixed_cost": "20.00",
+        "funding_per_unit": "0.00",
+        "funding_cap": null,
+        "funding_verified": false
+      },
+      "historical_v1": {
+        "table": "promotion.recommendation",
+        "recommendation_id": "e4dc253d-09a3-4139-a68b-35350383caa3",
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "campaign_revision": 1,
+        "action": "ESCALATE_REVIEW",
+        "status": "APPROVED",
+        "regular_price": "10.00",
+        "promo_price": "9.00",
+        "net_contribution": "430.00",
+        "delta_vs_baseline": "110.00",
+        "fixed_cost": "20.00",
+        "funding_applied": "0.00",
+        "available_stock_units": 300,
+        "fulfilled_units": 150,
+        "break_even_units": 114,
+        "requires_escalation": true,
+        "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+        "content_checksum": "5c42074f7d28a19558d5336338fe6d372cac2964297cc6fadfcdc6f003959ddd",
+        "reservation_amount": "170.00",
+        "reservation_status": "RESERVED",
+        "decision_count": 1,
+        "decision_id": "2737c9d3-6c0a-4ad9-abb8-cb61c3d7c181",
+        "decision_outcome": "APPROVED",
+        "decided_by": "simulated:demo.category.director",
+        "decided_role": "category_director"
+      },
+      "revised_v2": {
+        "table": "promotion.recommendation",
+        "recommendation_id": "fedc5498-54a3-4c85-829d-50bfa9f3c47d",
+        "sku": "R4-SKU-H",
+        "world_version": "w1-r3cr4-live",
+        "campaign_revision": 2,
+        "action": "ESCALATE_REVIEW",
+        "status": "PENDING",
+        "regular_price": "10.00",
+        "promo_price": "9.00",
+        "net_contribution": "242.50",
+        "delta_vs_baseline": "22.50",
+        "fixed_cost": "20.00",
+        "funding_applied": "0.00",
+        "available_stock_units": 300,
+        "fulfilled_units": 150,
+        "break_even_units": 138,
+        "requires_escalation": true,
+        "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+        "content_checksum": "4f7a6744c28e5d349779c2d6080503142e9b19496ab069b2dd2d6c065acebaaf",
+        "reservation_amount": "170.00",
+        "reservation_status": "RESERVED",
+        "decision_count": 0,
+        "decision_id": null,
+        "decision_outcome": null,
+        "decided_by": null,
+        "decided_role": null
+      },
+      "audit": {
+        "valid": true,
+        "rows": 21,
+        "broken_at_seq": null
+      }
+    }
+  },
+  "counterfactuals": {
+    "B1_STOCK_ONLY": {
+      "changed_keys": [
+        "on_hand"
+      ],
+      "changed_count": 1,
+      "changed": {
+        "on_hand": {
+          "left": 300,
+          "right": 95
+        }
+      },
+      "invariant_keys": [
+        "active_reservation",
+        "business_date",
+        "category",
+        "competitor_price",
+        "forecast_7d_units",
+        "hold_location_demand",
+        "is_kvi",
+        "kvi_halo_margin_per_extra_unit",
+        "match_location_demand",
+        "min_gross_margin_pct",
+        "regular_price",
+        "scenario_id",
+        "transfer_lines",
+        "unit_cost"
+      ],
+      "invariant_count": 14,
+      "invariant": {
+        "active_reservation": 0,
+        "business_date": "2026-11-29",
+        "category": "snacks",
+        "competitor_price": "9.00",
+        "forecast_7d_units": 98,
+        "hold_location_demand": {
+          "S-R4-1": 49,
+          "S-R4-2": 49
+        },
+        "is_kvi": true,
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "match_location_demand": {
+          "S-R4-1": 90,
+          "S-R4-2": 90
+        },
+        "min_gross_margin_pct": "10.0",
+        "regular_price": "10.00",
+        "scenario_id": "baseline",
+        "transfer_lines": [],
+        "unit_cost": "6.0000"
+      },
+      "single_variable_isolated": true,
+      "outcome_reversed": true
+    },
+    "B2_RESERVATION_ONLY": {
+      "changed_keys": [
+        "active_reservation"
+      ],
+      "changed_count": 1,
+      "changed": {
+        "active_reservation": {
+          "left": 0,
+          "right": 85
+        }
+      },
+      "invariant_keys": [
+        "business_date",
+        "category",
+        "competitor_price",
+        "forecast_7d_units",
+        "hold_location_demand",
+        "is_kvi",
+        "kvi_halo_margin_per_extra_unit",
+        "match_location_demand",
+        "min_gross_margin_pct",
+        "on_hand",
+        "regular_price",
+        "scenario_id",
+        "transfer_lines",
+        "unit_cost"
+      ],
+      "invariant_count": 14,
+      "invariant": {
+        "business_date": "2026-11-29",
+        "category": "snacks",
+        "competitor_price": "9.00",
+        "forecast_7d_units": 98,
+        "hold_location_demand": {
+          "S-R4-B2": 98
+        },
+        "is_kvi": true,
+        "kvi_halo_margin_per_extra_unit": "0.30",
+        "match_location_demand": {
+          "S-R4-B2": 180
+        },
+        "min_gross_margin_pct": "10.0",
+        "on_hand": 180,
+        "regular_price": "10.00",
+        "scenario_id": "baseline",
+        "transfer_lines": [],
+        "unit_cost": "6.0000"
+      },
+      "single_variable_isolated": true,
+      "outcome_reversed": true
+    },
+    "E_FUNDING_ONLY": {
+      "pair_id": "E_FUNDING_ONLY",
+      "changed_keys": [
+        "funding_verified"
+      ],
+      "changed_count": 1,
+      "changed": {
+        "funding_verified": {
+          "left": true,
+          "right": false
+        }
+      },
+      "invariant_keys": [
+        "available_stock",
+        "baseline_units",
+        "expected_demand",
+        "fixed_cost",
+        "funding_cap",
+        "funding_per_unit",
+        "promo_price",
+        "regular_price",
+        "unit_cost"
+      ],
+      "invariant_count": 9,
+      "invariant": {
+        "available_stock": 500,
+        "baseline_units": 80,
+        "expected_demand": 150,
+        "fixed_cost": "130.00",
+        "funding_cap": "50.00",
+        "funding_per_unit": "0.20",
+        "promo_price": "9.00",
+        "regular_price": "10.00",
+        "unit_cost": "6.0050"
+      },
+      "single_variable_isolated": true,
+      "outcome_reversed": true
+    },
+    "forecast_shift_sensitivity": {
+      "changed_hold_contrib": true
+    }
+  },
+  "browser_verification": {
+    "phase": "UC4 Phase 5.1-R3C-R4",
+    "world_version": "w1-r3cr4-live",
+    "scenario_id": "baseline",
+    "same_db_as_financial_acceptance": true,
+    "cases": [
+      {
+        "case_id": "A",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-A",
+        "rec_id": "4a854fd8-89ce-4ee7-bdec-677a03adc728",
+        "api_path": "/api/commercial/recommendations/4a854fd8-89ce-4ee7-bdec-677a03adc728",
+        "api_response_status": 200,
+        "api_response_rec_id": "4a854fd8-89ce-4ee7-bdec-677a03adc728",
+        "api_fetched_exact_id": true,
+        "observed_action": "MATCH_COMPETITOR",
+        "observed_execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "observed_status": "PENDING",
+        "observed_financials": {
+          "HOLD_CURRENT_PRICE_contribution": "392.00",
+          "HOLD_CURRENT_PRICE_incremental": "0.00",
+          "MATCH_COMPETITOR_contribution": "538.20"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "B1",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-B1",
+        "rec_id": "5a865b2a-bb41-4e82-a08e-6a411baa6870",
+        "api_path": "/api/commercial/recommendations/5a865b2a-bb41-4e82-a08e-6a411baa6870",
+        "api_response_status": 200,
+        "api_response_rec_id": "5a865b2a-bb41-4e82-a08e-6a411baa6870",
+        "api_fetched_exact_id": true,
+        "observed_action": "HOLD_CURRENT_PRICE",
+        "observed_execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "observed_status": "PENDING",
+        "observed_financials": {
+          "HOLD_CURRENT_PRICE_contribution": "380.00",
+          "HOLD_CURRENT_PRICE_incremental": "0.00",
+          "MATCH_COMPETITOR_contribution": "284.05"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "C",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-C",
+        "rec_id": "c4959727-24a6-4272-a93c-e3d33cc446ae",
+        "api_path": "/api/commercial/recommendations/c4959727-24a6-4272-a93c-e3d33cc446ae",
+        "api_response_status": 200,
+        "api_response_rec_id": "c4959727-24a6-4272-a93c-e3d33cc446ae",
+        "api_fetched_exact_id": true,
+        "observed_action": "HOLD_CURRENT_PRICE",
+        "observed_execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "observed_status": "PENDING",
+        "observed_financials": {
+          "HOLD_CURRENT_PRICE_contribution": "166.21",
+          "HOLD_CURRENT_PRICE_incremental": "0.00",
+          "MATCH_COMPETITOR_contribution": "123.48"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "D_COMM",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-D",
+        "rec_id": "a9dfceef-ad05-412f-9522-92f27ba941f8",
+        "api_path": "/api/commercial/recommendations/a9dfceef-ad05-412f-9522-92f27ba941f8",
+        "api_response_status": 200,
+        "api_response_rec_id": "a9dfceef-ad05-412f-9522-92f27ba941f8",
+        "api_fetched_exact_id": true,
+        "observed_action": "PROMOTE",
+        "observed_execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "observed_status": "PENDING",
+        "observed_financials": {
+          "HOLD_CURRENT_PRICE_contribution": "391.51",
+          "HOLD_CURRENT_PRICE_incremental": "0.00",
+          "PROMOTE_contribution": "449.25"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "F",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-F",
+        "rec_id": "ab2de9cb-3357-4595-a625-8c1d0290a644",
+        "api_path": "/api/commercial/recommendations/ab2de9cb-3357-4595-a625-8c1d0290a644",
+        "api_response_status": 200,
+        "api_response_rec_id": "ab2de9cb-3357-4595-a625-8c1d0290a644",
+        "api_fetched_exact_id": true,
+        "observed_action": "HOLD_WITH_TRANSFER",
+        "observed_execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+        "observed_status": "PENDING",
+        "observed_financials": {
+          "HOLD_CURRENT_PRICE_contribution": "305.76",
+          "HOLD_CURRENT_PRICE_incremental": "0.00",
+          "MATCH_COMPETITOR_contribution": "314.28",
+          "HOLD_WITH_TRANSFER_contribution": "384.16",
+          "MATCH_WITH_TRANSFER_contribution": "372.48"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "D_PROMO",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-D",
+        "rec_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+        "observed_detail_rec_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+        "api_path": "/api/promotion/recommendations/d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+        "api_response_status": 200,
+        "api_response_rec_id": "d7ac73bf-4a42-4c81-81db-ede4b643b07f",
+        "api_fetched_exact_id": true,
+        "observed_action": "ESCALATE_REVIEW",
+        "observed_execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+        "observed_status": "APPROVED",
+        "observed_financials": {
+          "regular_price": "\u00a310.0000",
+          "promo_price": "\u00a39.0000",
+          "net_contribution": "\u00a3459.2500",
+          "delta_vs_baseline": "\u00a3139.6500",
+          "fixed_cost": "\u00a320.0000",
+          "funding_applied": "\u00a330.0000",
+          "fulfilled_units": "150",
+          "available_stock_units": "500",
+          "break_even_units": "107"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "H_V1",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-H",
+        "rec_id": "e4dc253d-09a3-4139-a68b-35350383caa3",
+        "observed_detail_rec_id": "e4dc253d-09a3-4139-a68b-35350383caa3",
+        "api_path": "/api/promotion/recommendations/e4dc253d-09a3-4139-a68b-35350383caa3",
+        "api_response_status": 200,
+        "api_response_rec_id": "e4dc253d-09a3-4139-a68b-35350383caa3",
+        "api_fetched_exact_id": true,
+        "observed_action": "ESCALATE_REVIEW",
+        "observed_execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+        "observed_status": "APPROVED",
+        "observed_financials": {
+          "regular_price": "\u00a310.0000",
+          "promo_price": "\u00a39.0000",
+          "net_contribution": "\u00a3430.0000",
+          "delta_vs_baseline": "\u00a3110.0000",
+          "fixed_cost": "\u00a320.0000",
+          "funding_applied": "\u00a30.0000",
+          "fulfilled_units": "150",
+          "available_stock_units": "300",
+          "break_even_units": "114"
+        },
+        "status": "PASS_LIVE"
+      },
+      {
+        "case_id": "H_V2",
+        "world_version": "w1-r3cr4-live",
+        "scenario_id": "baseline",
+        "sku": "R4-SKU-H",
+        "rec_id": "fedc5498-54a3-4c85-829d-50bfa9f3c47d",
+        "observed_detail_rec_id": "fedc5498-54a3-4c85-829d-50bfa9f3c47d",
+        "api_path": "/api/promotion/recommendations/fedc5498-54a3-4c85-829d-50bfa9f3c47d",
+        "api_response_status": 200,
+        "api_response_rec_id": "fedc5498-54a3-4c85-829d-50bfa9f3c47d",
+        "api_fetched_exact_id": true,
+        "observed_action": "ESCALATE_REVIEW",
+        "observed_execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
+        "observed_status": "PENDING",
+        "observed_financials": {
+          "regular_price": "\u00a310.0000",
+          "promo_price": "\u00a39.0000",
+          "net_contribution": "\u00a3242.5000",
+          "delta_vs_baseline": "\u00a322.5000",
+          "fixed_cost": "\u00a320.0000",
+          "funding_applied": "\u00a30.0000",
+          "fulfilled_units": "150",
+          "available_stock_units": "300",
+          "break_even_units": "138"
+        },
+        "status": "PASS_LIVE"
+      }
+    ]
+  },
+  "orchestration_provenance": {
+    "execution_id": "e347ba3a69c2",
+    "child_rc": 0,
+    "child_bundle_sha256": "E448BB7FB417C9BAB9E43727B312096360C48BD0C9A178D45971C30F3DE49A87"
+  }
+}

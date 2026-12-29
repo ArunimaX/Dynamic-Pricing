@@ -1,0 +1,60 @@
+name: Phase 5.1 Recovery Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dual-restore-recovery:
+    name: Five-agent dual pg_restore recovery suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LLM_ENABLED: "false"
+      AUTH_MODE: deny
+      PYTHONPATH: .
+      PG_CONTAINER: uc4-ci-recovery-pg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt
+      - name: Start disposable PostgreSQL 16 container
+        run: |
+          PG_PW="uc4_ci_rec_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          echo "::add-mask::$PG_PW"
+          echo "ADMIN_URL=postgresql://uc4:${PG_PW}@127.0.0.1:5433/postgres" >> "$GITHUB_ENV"
+          docker run -d --name "$PG_CONTAINER" \
+            -e POSTGRES_USER=uc4 \
+            -e POSTGRES_PASSWORD="$PG_PW" \
+            -e POSTGRES_DB=postgres \
+            -p 127.0.0.1:5433:5432 \
+            postgres:16
+          for i in $(seq 1 40); do
+            docker exec "$PG_CONTAINER" pg_isready -U uc4 -d postgres >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          docker exec "$PG_CONTAINER" pg_isready -U uc4 -d postgres
+      - name: Run five-agent dual pg_restore recovery suite
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-out"
+          python -m scripts.verify_db_recovery \
+            --admin-url "$ADMIN_URL" \
+            --container-name "$PG_CONTAINER" \
+            --output-dir "$RUNNER_TEMP/recovery-out"
+      - name: Upload redacted recovery summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase51-recovery-summary
+          path: ${{ runner.temp }}/recovery-out/*.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Clean up disposable container
+        if: always()
+        run: docker rm -fv "$PG_CONTAINER" || true

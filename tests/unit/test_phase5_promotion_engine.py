@@ -230,10 +230,13 @@ def test_grid_generator_and_decision_reason_trim() -> None:
         start_dates=(date(2026, 12, 1),),
         regular_price=Decimal("10.00"), unit_cost=Decimal("6.00"),
         baseline_fulfilled_units=100,
-        expected_demand_by_discount={Decimal("5.0"): 110, Decimal("10.0"): 150, Decimal("15.0"): 170, Decimal("20.0"): 180},
+        expected_demand_by_duration_discount={
+            (7, Decimal("5.0")): 110, (7, Decimal("10.0")): 150, (7, Decimal("15.0")): 170, (7, Decimal("20.0")): 180,
+            (14, Decimal("5.0")): 205, (14, Decimal("10.0")): 270, (14, Decimal("15.0")): 310, (14, Decimal("20.0")): 330,
+        },
         available_stock_units=500, incremental_fixed_cost=Decimal("20.00"),
     )
-    assert len(grid) == 8  # 1 start x 2 durations x 4 discounts
+    assert len(grid) == 8  # 1 start x 2 durations x 4 discounts (explicit duration-scoped demand)
     assert all(c.economics.promo_price < Decimal("10.00") for c in grid)
     with pytest.raises(ValueError):
         PromotionDecisionRequest(decision="APPROVED", reason="   ", shown_checksum="a" * 32, acknowledged_estimate=True, acknowledged_risks=True)

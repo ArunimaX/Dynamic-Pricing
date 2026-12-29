@@ -1,90 +1,110 @@
-# Setup: run MVP v1 on your laptop
+# Setup: Run Dynamic Pricing (UC4) Locally
 
-The setup takes about 15 minutes the first time and 1 minute after that. It is written for Windows 11, and works the same on macOS and Linux with the `.sh` script.
+This guide covers Windows 11, macOS, and Linux local setup.
+
+> **MVP v1 vs Phase 5.1:** `scripts/run_v1.ps1` and `scripts/run_v1.sh` start the **original Competitive-only MVP v1 demo**. Follow Section 3 below to run the complete **Phase 5.1 five-agent system**.
 
 ## 1. Install once
 
-| Tool | Why | Install (Windows) | Check |
-|---|---|---|---|
-| Git | version control | `winget install -e --id Git.Git` | `git --version` |
-| Python **3.12** | backend, agent, tests | `winget install -e --id Python.Python.3.12` | `py -3.12 --version` |
-| Docker Desktop (WSL2) | runs PostgreSQL in a container | `winget install -e --id Docker.DockerDesktop`, then open it once | `docker info` |
-| Node.js 22+ | builds the React UI | `winget install -e --id OpenJS.NodeJS.LTS` | `node.exe --version` |
-| Ollama *(optional)* | local LLM for nicer explanations | `winget install -e --id Ollama.Ollama` (approve the admin prompt), then `ollama pull gemma3:1b` | `ollama list` |
+| Tool | Why | Windows | Linux / macOS | Check |
+|---|---|---|---|---|
+| Git | Version control | `winget install -e --id Git.Git` | `apt/brew install git` | `git --version` |
+| Python **3.12** | Backend, agents, tests | `winget install -e --id Python.Python.3.12` | `pyenv` / `apt` / `brew` | `python --version` |
+| Docker | PostgreSQL 16 container | `winget install -e --id Docker.DockerDesktop` | Docker Engine / Desktop | `docker info` |
+| Node.js 22+ (CI: 24) | React/TypeScript cockpit | `winget install -e --id OpenJS.NodeJS.LTS` | `nvm` / NodeSource / `brew` | `node --version` |
+| Ollama *(optional)* | Local LLM explanations | `winget install -e --id Ollama.Ollama` | `ollama.com/download` | `ollama list` |
 
-> **Low-RAM laptops (8 GB or less):** create `C:\Users\<you>\.wslconfig` with
-> `[wsl2]` / `memory=3GB` / `processors=4` / `swap=4GB`, then run `wsl --shutdown`.
-> Docker then uses at most 3 GB of RAM.
+> **Low-RAM laptops (8 GB or less):** create `C:\Users\<you>\.wslconfig` with `[wsl2]` / `memory=3GB` / `processors=4` / `swap=4GB`, then run `wsl --shutdown`.
 >
-> **Ollama is optional.** Without it, every explanation comes from a template and the cockpit labels it "Template". Nothing breaks.
+> **Ollama is optional.** With `LLM_ENABLED=false` (CI default), every explanation uses the deterministic template.
 
-## 2. Run everything (one command)
+## 2. Original MVP v1 quickstart (Competitive-only)
 
-From the repo root, in PowerShell:
-
+**Windows (PowerShell):**
 ```powershell
-.\scripts\run_v1.ps1 -Fresh      # first time, or for a clean demo
-.\scripts\run_v1.ps1             # later: keeps decisions, reloads data, reruns the agent
+.\scripts\run_v1.ps1 -Fresh      # clean demo
+.\scripts\run_v1.ps1             # keep existing decisions
 ```
 
-In Git Bash, macOS or Linux, run `./scripts/run_v1.sh --fresh` instead.
-
-If PowerShell blocks scripts, run:
-`powershell -ExecutionPolicy Bypass -File .\scripts\run_v1.ps1 -Fresh`
-
-The script runs these steps in order, and stops with a clear message if one fails:
-
-1. Creates `.venv` if it's missing, then installs `requirements.txt`. If `.env` is missing, it copies it from `.env.example`.
-2. Starts PostgreSQL 16 in Docker on **port 5433**. Port 5433 avoids clashing with any PostgreSQL already on 5432.
-3. Applies the SQL migrations in `db/migrations/`. With `-Fresh` it drops the app schemas first.
-4. Generates the mock world (seed 42) and loads it.
-5. Runs the Competitive agent for the latest data date.
-6. Starts the API on http://localhost:8000. Its process ID goes in `logs/api.pid` and its output in `logs/`.
-7. Prints the command that starts the UI.
-
-Then, in a **new** terminal:
-
-```powershell
-cd ui\cockpit
-npm.cmd run dev          # open http://localhost:5173
+**macOS / Linux / Git Bash:**
+```bash
+./scripts/run_v1.sh --fresh
 ```
 
-## 3. Doing each step by hand (useful when debugging)
+## 3. Full Phase 5.1 five-agent manual setup
 
-```powershell
-docker compose up -d                              # database
-.\.venv\Scripts\python.exe -m db.migrate          # schemas + tables (--reset to wipe)
-.\.venv\Scripts\python.exe -m mockworld.load      # 20 SKUs, 3 stores, 2 competitors, 8 weeks
-.\.venv\Scripts\python.exe -m agents.competitive  # writes recommendations (--as-of 2026-11-25, --show-graph)
-.\.venv\Scripts\python.exe -m uvicorn api.main:app --reload --port 8000
-cd ui\cockpit; npm.cmd install; npm.cmd run dev
+From the repository root:
+
+```bash
+# Python environment & config
+python3.12 -m venv .venv
+source .venv/bin/activate                 # Windows: .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+cp .env.example .env                      # Windows: Copy-Item .env.example .env
+
+# PostgreSQL 16 on port 5433, migrations 001-031, synthetic world
+docker compose up -d
+python -m db.migrate
+python -m mockworld.load
+
+# Run all five agents
+python -m agents.competitive
+python -m agents.inventory
+python -m agents.commodity
+python -m agents.promotion
+python -m agents.commercial
+
+# Start FastAPI (http://localhost:8000/docs)
+python -m uvicorn api.main:app --reload --port 8000
 ```
 
-Run the tests with `.\.venv\Scripts\python.exe -m pytest`. They use a separate `uc4_test` database, so they never touch the demo data.
+In a **new** terminal, start the cockpit (http://localhost:5173):
 
-## 4. Checks against the TCS MVP rules
+```bash
+cd ui/cockpit
+npm ci --no-audit --no-fund
+npm run dev                               # Windows PowerShell: npm.cmd run dev
+```
+
+## 4. Tests & Strict Database Mode
+
+```bash
+# Optional local skip if PG16 is not running:
+python -m pytest
+
+# Strict mode (required in CI/release acceptance — fails if PG16 is unreachable):
+UC4_REQUIRE_TEST_DB=1 python -m pytest --cov=agents --cov=api --cov=contracts --cov=db --cov=engines --cov=infra --cov=policy --cov-branch
+
+# Frontend checks:
+cd ui/cockpit
+npm run test:unit
+npm run typecheck
+npm run build
+npm run test:e2e
+```
+
+Integration tests use a separate `uc4_test` database so demo data in `uc4` is untouched.
+
+## 5. Checks against the TCS UC4 rules
 
 | Rule | How to check | Expected |
 |---|---|---|
-| **MVP-1**: the UI talks only to the API | `Select-String -Path ui\cockpit\src\* -Pattern "5433","psycopg"` | no matches. All calls go through `ui/cockpit/src/api.ts` to `/api/*` |
-| **MVP-2**: approvals and audit are stored in PostgreSQL | approve one item in the UI, then open **History** | a new "approved" entry with your reason, and "Record intact" at the top |
-| | `docker exec uc4-postgres psql -U uc4 -d uc4 -c "DELETE FROM audit.log"` | `ERROR: audit.log is append-only` |
-| **MVP-3**: calculations are tested | `.\.venv\Scripts\python.exe -m pytest --cov=engines --cov-branch` | all pass. `engines/competitive.py` is at or above 90% |
-| **MVP-5**: only external inputs are mocked | `pytest tests/architecture` | pass: no core package imports `mockworld`. Every fact row has `source = 'mock-world'` |
-| **MVP-6**: estimates are labelled | `psql ... -c "SELECT kind, count(*) FROM recs.impact GROUP BY kind"` | only `ESTIMATE`. The UI shows a dashed **Estimate** tag and a dashed "8 in 10 outcomes" range on every profit bar |
+| **UI talks only to API** | Inspect `ui/cockpit/src/*` for `5433` / `psycopg` | No matches; all calls go through `/api/*` |
+| **Append-only audit chain** | `docker exec uc4-postgres psql -U uc4 -d uc4 -c "DELETE FROM audit.log"` | `ERROR: audit.log is append-only` |
+| **No mockworld imports in core** | `pytest tests/architecture` | Pass |
+| **Estimates labelled** | Inspect `recs.impact.kind` and UI badges | `ESTIMATE` only |
+| **No auto-execution** | Inspect recommendation & approval `execution_status` | `DISABLED_NO_COMMERCIAL_ACTION_EXECUTED` / `DISABLED_NO_PROMOTION_EXECUTED` |
 
-## 5. Common problems
+## 6. Common problems
 
 | Symptom | Fix |
 |---|---|
 | `Docker Desktop is not running` | Open Docker Desktop and wait for "Engine running" |
-| `docker: command not found` in Git Bash | `export PATH="$PATH:/c/Program Files/Docker/Docker/resources/bin"` |
-| `node` does nothing in PowerShell | Use `node.exe` / `npm.cmd`. A stray 0-byte `C:\Windows\System32\node` file shadows the real one |
-| UI shows "API offline" | The API isn't running: rerun the script, or start uvicorn as in step 3. Check `logs\api.err.log` |
-| Port 8000 already in use | `Stop-Process -Id (Get-Content logs\api.pid)` or run with `-ApiPort 8001` (then change `vite.config.ts`) |
-| Agent prints `llm: Ollama not reachable` | Expected if Ollama isn't installed. Explanations use the template |
-| Agent says `emitted=0 duplicates_skipped=10` | Expected on a rerun for the same day (idempotency). Use `-Fresh` for a clean slate |
+| `node` does nothing in PowerShell | Use `node.exe` / `npm.cmd` (or Python runners using `scripts/cli_resolve.py`) |
+| UI shows "API offline" | Start uvicorn as in Section 3; check `logs/api.err.log` |
+| Port 8000 already in use | Stop the prior PID or choose another port |
+| Agent prints `llm: Ollama not reachable` | Expected without Ollama; set `LLM_ENABLED=false` for quiet template mode |
 
-## 6. Connecting with a SQL client
+## 7. Connecting with a SQL client
 
-Use DBeaver or psql with host `localhost`, port `5433`, database `uc4`, user `uc4`, and password `uc4_local_dev` (local dev only). See [sql-cheatsheet.md](sql-cheatsheet.md) for useful queries.
+Host `localhost`, port `5433`, database `uc4`, user `uc4`, password `uc4_local_dev` (local dev only). See [../sql-cheatsheet.md](sql-cheatsheet.md) and [phase-5-1/runbook.md](phase-5-1/runbook.md).

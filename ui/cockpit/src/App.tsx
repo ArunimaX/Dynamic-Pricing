@@ -11,6 +11,7 @@ import { Decisions } from "./pages/Decisions";
 import { History } from "./pages/History";
 import { Messages } from "./pages/Messages";
 import { Notifications } from "./pages/Notifications";
+import { Promotions } from "./pages/Promotions";
 import { TodoList } from "./pages/TodoList";
 import { useApi, useNow } from "./useApi";
 
@@ -26,6 +27,7 @@ function useHash() {
 }
 
 function resolveSection(hash: string): WorkspaceSection {
+  if (hash.startsWith("#/promotions")) return "promotions";
   if (hash.startsWith("#/history")) return "history";
   if (hash.startsWith("#/notifications")) return "notifications";
   if (hash.startsWith("#/todo")) return "todo";
@@ -122,6 +124,10 @@ export function App() {
             onIdentityInvalidated={handleRetryIdentity}
             selectedId={commRecId}
           />
+        )}
+
+        {section === "promotions" && (
+          <Promotions key={identityEpoch} identityState={identityState} />
         )}
 
         {section === "history" && <History key={identityEpoch} />}

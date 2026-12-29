@@ -6,6 +6,7 @@ import todoIcon from "../assets/todo-icon.svg";
 
 export type WorkspaceSection =
   | "decisions"
+  | "promotions"
   | "history"
   | "notifications"
   | "todo"
@@ -21,6 +22,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: "decisions", label: "Decisions", href: "#/decisions", icon: decisionsIcon },
+  { id: "promotions", label: "Promotions", href: "#/promotions" },
   { id: "history", label: "History", href: "#/history", icon: historyIcon },
   { id: "notifications", label: "Notifications", href: "#/notifications", icon: notificationsIcon },
   { id: "todo", label: "To do list", href: "#/todo", icon: todoIcon },
