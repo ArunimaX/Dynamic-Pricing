@@ -78,3 +78,17 @@ Add the SPA **Redirect URI** under **App registrations → Authentication → Si
 - Changing `AUTH_MODE` or `APP_ENV` requires restarting the FastAPI process (settings are cached via `@lru_cache`).
 - There is **no silent fallback** between `oidc`, `demo`, and `deny`.
 - In `oidc` mode, `X-UC4-Demo-Principal` is completely ignored by both frontend and backend.
+
+## 7. Repeatable Four-Role Local Collaboration Demo
+
+To run the full four-role workflow (`demo.employee`, `demo.oils.manager`, `demo.pricing.manager`, `demo.category.director`, `demo.viewer`) locally without Microsoft Entra ID:
+
+```powershell
+.\scripts\start_collaboration_demo.ps1
+```
+
+This script leaves `.env`, `uc4`, `uc4_demo`, and `uc4_provenance_demo` untouched, ensures `uc4_collaboration_demo` has migrations `001–024` applied and verified, starts FastAPI on `http://127.0.0.1:8000` (`APP_ENV=development`, `AUTH_MODE=demo`), and starts Vite on `http://localhost:5173` (`VITE_AUTH_MODE=demo`). Stop both processes with:
+
+```powershell
+.\scripts\start_collaboration_demo.ps1 -Stop
+```
