@@ -413,10 +413,22 @@ def summary(engine: Engine) -> dict[str, Any]:
 
 
 def list_recommendations(
-    engine: Engine, *, status: str | None = None, sku: str | None = None, limit: int = 100, offset: int = 0
+    engine: Engine,
+    *,
+    status: str | None = None,
+    sku: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="inventory.recommendation.sku"
+    ):
+        return []
     if status:
         clauses.append("status = :st"); params["st"] = status
     if sku:

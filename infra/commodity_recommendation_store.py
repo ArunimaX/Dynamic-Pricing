@@ -314,12 +314,24 @@ def summary(engine: Engine) -> dict[str, Any]:
 
 
 def list_recommendations(
-    engine: Engine, *, status: str | None = None, sku: str | None = None,
-    commodity_id: str | None = None, evidence_quality: str | None = None,
-    limit: int = 100, offset: int = 0
+    engine: Engine,
+    *,
+    status: str | None = None,
+    sku: str | None = None,
+    commodity_id: str | None = None,
+    evidence_quality: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="commodity.recommendation.sku"
+    ):
+        return []
     if status:
         clauses.append("status = :st"); params["st"] = status
     if sku:
@@ -356,12 +368,27 @@ def list_agent_runs(engine: Engine, *, limit: int = 50, offset: int = 0) -> list
     return [dict(r) for r in rows]
 
 
-def list_escalations(engine: Engine, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+def list_escalations(
+    engine: Engine,
+    *,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
+    clauses = ["escalation_required = true"]
+    params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="commodity.recommendation.sku"
+    ):
+        return []
+    where = f"WHERE {' AND '.join(clauses)}"
     with engine.connect() as conn:
-        rows = conn.execute(text("""
+        rows = conn.execute(text(f"""
             SELECT * FROM commodity.recommendation
-            WHERE escalation_required = true
+            {where}
             ORDER BY business_date DESC, created_at DESC, recommendation_id
             LIMIT :lim OFFSET :off
-        """), {"lim": limit, "off": offset}).mappings().all()
+        """), params).mappings().all()
     return [dict(r) for r in rows]

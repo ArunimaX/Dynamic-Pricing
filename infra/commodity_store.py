@@ -283,20 +283,48 @@ def persist_cost_estimate(
 # ---------------------------------------------------------------------------
 # Read-only queries for FastAPI
 # ---------------------------------------------------------------------------
-def list_instruments(engine: Engine, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+def list_instruments(
+    engine: Engine,
+    *,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_commodity_category_clause
+
+    clauses: list[str] = []
+    params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_commodity_category_clause(
+        allowed_categories, clauses, params, commodity_expr="commodity.instrument.commodity_id"
+    ):
+        return []
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with engine.connect() as conn:
-        rows = conn.execute(text(
-            "SELECT * FROM commodity.instrument ORDER BY commodity_id LIMIT :lim OFFSET :off"
-        ), {"lim": limit, "off": offset}).mappings().all()
+        rows = conn.execute(text(f"""
+            SELECT * FROM commodity.instrument {where}
+            ORDER BY commodity_id
+            LIMIT :lim OFFSET :off
+        """), params).mappings().all()
     return [dict(r) for r in rows]
 
 
 def list_quotes(
-    engine: Engine, *, commodity_id: str | None = None, status: str | None = None,
-    limit: int = 100, offset: int = 0
+    engine: Engine,
+    *,
+    commodity_id: str | None = None,
+    status: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_commodity_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_commodity_category_clause(
+        allowed_categories, clauses, params, commodity_expr="commodity.market_quote.commodity_id"
+    ):
+        return []
     if commodity_id:
         clauses.append("commodity_id = :cid"); params["cid"] = commodity_id
     if status:
@@ -312,11 +340,22 @@ def list_quotes(
 
 
 def list_exposures(
-    engine: Engine, *, sku: str | None = None, commodity_id: str | None = None,
-    limit: int = 100, offset: int = 0
+    engine: Engine,
+    *,
+    sku: str | None = None,
+    commodity_id: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="commodity.product_exposure.sku"
+    ):
+        return []
     if sku:
         clauses.append("sku = :sku"); params["sku"] = sku
     if commodity_id:
@@ -348,11 +387,22 @@ def list_forecasts(
 
 
 def list_cost_estimates(
-    engine: Engine, *, sku: str | None = None, commodity_id: str | None = None,
-    limit: int = 100, offset: int = 0
+    engine: Engine,
+    *,
+    sku: str | None = None,
+    commodity_id: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    limit: int = 100,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="commodity.cost_estimate.sku"
+    ):
+        return []
     if sku:
         clauses.append("sku = :sku"); params["sku"] = sku
     if commodity_id:

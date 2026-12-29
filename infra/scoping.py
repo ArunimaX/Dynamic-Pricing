@@ -42,6 +42,88 @@ def filter_by_category(
     return [item for item in items if category_in_scope(principal, category_fn(item))]
 
 
+def append_sql_category_clause(
+    allowed_categories: frozenset[str] | set[str] | None,
+    clauses: list[str],
+    params: dict[str, Any],
+    *,
+    column: str = "category",
+    param_name: str = "_allowed_cats",
+) -> bool:
+    """Append a parameterized category predicate BEFORE SQL LIMIT/OFFSET.
+
+    Returns False when `allowed_categories` is explicitly empty (fail closed).
+    """
+    if allowed_categories is None:
+        return True
+    if not allowed_categories:
+        return False
+    clauses.append(f"{column} = ANY(:{param_name})")
+    params[param_name] = sorted(allowed_categories)
+    return True
+
+
+def append_sql_sku_category_clause(
+    allowed_categories: frozenset[str] | set[str] | None,
+    clauses: list[str],
+    params: dict[str, Any],
+    *,
+    sku_expr: str = "sku",
+    param_name: str = "_allowed_cats",
+) -> bool:
+    """Append an EXISTS-based SKU -> core.product.category predicate BEFORE LIMIT/OFFSET.
+
+    Using EXISTS avoids duplicate rows and preserves fail-closed semantics on empty scope
+    or SKUs without a matching core.product record.
+    """
+    if allowed_categories is None:
+        return True
+    if not allowed_categories:
+        return False
+    if "." not in sku_expr:
+        raise ValueError(
+            f"sku_expr must be table-qualified to avoid subquery column shadowing, got {sku_expr!r}"
+        )
+    clauses.append(
+        f"EXISTS (SELECT 1 FROM core.product _cp "
+        f"WHERE _cp.sku = {sku_expr} AND _cp.category = ANY(:{param_name}))"
+    )
+    params[param_name] = sorted(allowed_categories)
+    return True
+
+
+def append_sql_commodity_category_clause(
+    allowed_categories: frozenset[str] | set[str] | None,
+    clauses: list[str],
+    params: dict[str, Any],
+    *,
+    commodity_expr: str = "commodity_id",
+    param_name: str = "_allowed_cats",
+) -> bool:
+    """Append an EXISTS-based commodity_id -> product_exposure -> core.product.category predicate.
+
+    Avoids conflating raw `commodity.instrument.category` (e.g. 'produce') with retail
+    product categories (e.g. 'snacks'). Fails closed for unlinked instruments/quotes.
+    """
+    if allowed_categories is None:
+        return True
+    if not allowed_categories:
+        return False
+    if "." not in commodity_expr:
+        raise ValueError(
+            f"commodity_expr must be table-qualified to avoid subquery column shadowing, got {commodity_expr!r}"
+        )
+    clauses.append(
+        f"EXISTS ("
+        f"SELECT 1 FROM commodity.product_exposure _pe "
+        f"JOIN core.product _cp ON _cp.sku = _pe.sku "
+        f"WHERE _pe.commodity_id = {commodity_expr} AND _cp.category = ANY(:{param_name})"
+        f")"
+    )
+    params[param_name] = sorted(allowed_categories)
+    return True
+
+
 def summarize_by_key(items: list[dict[str, Any]], key: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for item in items:

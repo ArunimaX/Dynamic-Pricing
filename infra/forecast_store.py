@@ -433,11 +433,18 @@ def list_forecasts(
     store_id: str | None = None,
     world_version: str | None = None,
     origin_date: date | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="forecasting.daily_forecast.sku"
+    ):
+        return []
     if sku:
         clauses.append("sku = :sku"); params["sku"] = sku
     if store_id:
@@ -450,7 +457,7 @@ def list_forecasts(
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.daily_forecast {where}
-            ORDER BY origin_date DESC, sku, store_id, horizon_step
+            ORDER BY origin_date DESC, sku, store_id, horizon_step, forecast_id
             LIMIT :lim OFFSET :off
         """), params).mappings().all()
     return [dict(r) for r in rows]
@@ -472,11 +479,18 @@ def list_inventory_risks(
     sku: str | None = None,
     location_id: str | None = None,
     risk_classification: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="forecasting.inventory_risk_assessment.sku"
+    ):
+        return []
     if sku:
         clauses.append("sku = :sku"); params["sku"] = sku
     if location_id:
@@ -487,7 +501,7 @@ def list_inventory_risks(
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.inventory_risk_assessment {where}
-            ORDER BY origin_date DESC, sku, location_id
+            ORDER BY origin_date DESC, sku, location_id, risk_id
             LIMIT :lim OFFSET :off
         """), params).mappings().all()
     return [dict(r) for r in rows]
@@ -498,11 +512,18 @@ def list_replenishment_estimates(
     *,
     sku: str | None = None,
     location_id: str | None = None,
+    allowed_categories: frozenset[str] | set[str] | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
+    from infra.scoping import append_sql_sku_category_clause
+
     clauses: list[str] = []
     params: dict[str, Any] = {"lim": limit, "off": offset}
+    if not append_sql_sku_category_clause(
+        allowed_categories, clauses, params, sku_expr="forecasting.replenishment_estimate.sku"
+    ):
+        return []
     if sku:
         clauses.append("sku = :sku"); params["sku"] = sku
     if location_id:
@@ -511,7 +532,7 @@ def list_replenishment_estimates(
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.replenishment_estimate {where}
-            ORDER BY origin_date DESC, sku, location_id
+            ORDER BY origin_date DESC, sku, location_id, estimate_id
             LIMIT :lim OFFSET :off
         """), params).mappings().all()
     return [dict(r) for r in rows]

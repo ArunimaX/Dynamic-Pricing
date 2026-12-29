@@ -247,12 +247,16 @@ def create_app(
         subject: str | None = None,
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        res = repo.audit_log(engine(), limit, subject)
+        res = repo.audit_log(
+            engine(),
+            limit,
+            subject,
+            allowed_categories=principal.allowed_categories,
+            actor_id=principal.actor_id,
+        )
         if principal.allowed_categories is None:
             return res
-        sku_cats = load_sku_categories(engine())
-        filtered = [e for e in res["items"] if audit_entry_visible(e, principal, sku_cats)]
-        return {**res, "items": filtered, "scoped": True}
+        return {**res, "scoped": True}
 
     # -----------------------------------------------------------------------
     # Phase 2C-8 read-only forecasting, risk & replenishment APIs (ESTIMATE)
@@ -288,12 +292,15 @@ def create_app(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = forecast_store.list_forecasts(
-            engine(), sku=sku, store_id=store_id, world_version=world_version,
-            origin_date=origin_date, limit=limit, offset=offset,
+            engine(),
+            sku=sku,
+            store_id=store_id,
+            world_version=world_version,
+            origin_date=origin_date,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
         )
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/forecast-models")
@@ -314,12 +321,14 @@ def create_app(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = forecast_store.list_inventory_risks(
-            engine(), sku=sku, location_id=location_id,
-            risk_classification=risk_classification, limit=limit, offset=offset,
+            engine(),
+            sku=sku,
+            location_id=location_id,
+            risk_classification=risk_classification,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
         )
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/replenishment-estimates")
@@ -331,11 +340,13 @@ def create_app(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = forecast_store.list_replenishment_estimates(
-            engine(), sku=sku, location_id=location_id, limit=limit, offset=offset,
+            engine(),
+            sku=sku,
+            location_id=location_id,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
         )
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/forecasts/{forecast_id}")
@@ -416,11 +427,13 @@ def create_app(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = inventory_recommendation_store.list_recommendations(
-            engine(), status=status, sku=sku, limit=limit, offset=offset
+            engine(),
+            status=status,
+            sku=sku,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
         )
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/inventory/recommendations/{rec_id}")
@@ -565,9 +578,14 @@ def create_app(
             return {"items": [], "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
         eng = engine()
         items = commercial_decision_store.list_recommendations(
-            eng, status=status, sku=sku, category=category, limit=limit, offset=offset
+            eng,
+            status=status,
+            sku=sku,
+            category=category,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
         )
-        items = filter_by_category(items, principal, lambda r: r.get("category"))
         if items:
             with eng.connect() as conn:
                 esc_map = commercial_decision_store.get_escalation_states(conn, items)
@@ -664,8 +682,12 @@ def create_app(
         offset: int = Query(0, ge=0),
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        items = commercial_decision_store.list_escalations(engine(), limit=limit, offset=offset)
-        items = filter_by_category(items, principal, lambda r: r.get("category"))
+        items = commercial_decision_store.list_escalations(
+            engine(),
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
+        )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     def _comm_decide(rec_id: UUID, body: CommercialDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
@@ -745,10 +767,15 @@ def create_app(
     def commodity_instruments(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         return {
-            "items": commodity_store.list_instruments(engine(), limit=limit, offset=offset),
+            "items": commodity_store.list_instruments(
+                engine(),
+                allowed_categories=principal.allowed_categories,
+                limit=limit,
+                offset=offset,
+            ),
             "limit": limit, "offset": offset, "data_classification": "SYNTHETIC_MASTER",
         }
 
@@ -758,10 +785,17 @@ def create_app(
         status: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         return {
-            "items": commodity_store.list_quotes(engine(), commodity_id=commodity_id, status=status, limit=limit, offset=offset),
+            "items": commodity_store.list_quotes(
+                engine(),
+                commodity_id=commodity_id,
+                status=status,
+                allowed_categories=principal.allowed_categories,
+                limit=limit,
+                offset=offset,
+            ),
             "limit": limit, "offset": offset, "data_classification": "SYNTHETIC_FEED",
         }
 
@@ -773,10 +807,14 @@ def create_app(
         offset: int = Query(0, ge=0),
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        items = commodity_store.list_exposures(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset)
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        items = commodity_store.list_exposures(
+            engine(),
+            sku=sku,
+            commodity_id=commodity_id,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
+        )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ASSUMPTION"}
 
     @app.get("/api/commodity/forecasts")
@@ -799,10 +837,14 @@ def create_app(
         offset: int = Query(0, ge=0),
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        items = commodity_store.list_cost_estimates(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset)
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        items = commodity_store.list_cost_estimates(
+            engine(),
+            sku=sku,
+            commodity_id=commodity_id,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
+        )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/commodity/agent-runs")
@@ -827,12 +869,15 @@ def create_app(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = commodity_recommendation_store.list_recommendations(
-            engine(), status=status, sku=sku, commodity_id=commodity_id,
-            evidence_quality=evidence_quality, limit=limit, offset=offset,
+            engine(),
+            status=status,
+            sku=sku,
+            commodity_id=commodity_id,
+            evidence_quality=evidence_quality,
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
         )
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/commodity/recommendations/{rec_id}")
@@ -918,10 +963,12 @@ def create_app(
         offset: int = Query(0, ge=0),
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        items = commodity_recommendation_store.list_escalations(engine(), limit=limit, offset=offset)
-        if principal.allowed_categories is not None:
-            sku_cats = load_sku_categories(engine())
-            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        items = commodity_recommendation_store.list_escalations(
+            engine(),
+            allowed_categories=principal.allowed_categories,
+            limit=limit,
+            offset=offset,
+        )
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     def _commodity_decide(rec_id: UUID, body: CommodityDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:

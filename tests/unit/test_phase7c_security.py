@@ -190,6 +190,30 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
         ]
         sku_cats = {"OIL-1": "cooking_oils", "SNK-1": "snacks"}
 
+        fake_inv = [
+            {"recommendation_id": str(oils_id), "sku": "OIL-1", "status": "PENDING", "action_type": "TRANSFER"},
+            {"recommendation_id": str(snacks_id), "sku": "SNK-1", "status": "PENDING", "action_type": "TRANSFER"},
+        ]
+        fake_cmd = [
+            {"recommendation_id": str(oils_id), "sku": "OIL-1", "status": "PENDING", "recommended_action": "HOLD", "escalation_required": False},
+            {"recommendation_id": str(snacks_id), "sku": "SNK-1", "status": "PENDING", "recommended_action": "HOLD", "escalation_required": True},
+        ]
+
+        def _filter_comm(_eng, **kw):
+            cats = kw.get("allowed_categories")
+            return fake_comm if cats is None else [r for r in fake_comm if r["category"] in cats]
+
+        def _filter_sku(rows):
+            def _fn(_eng, **kw):
+                cats = kw.get("allowed_categories")
+                return rows if cats is None else [r for r in rows if sku_cats.get(r["sku"]) in cats]
+            return _fn
+
+        mock_comm_list = MagicMock(side_effect=_filter_comm)
+        mock_comm_esc = MagicMock(side_effect=_filter_comm)
+        mock_inv_list = MagicMock(side_effect=_filter_sku(fake_inv))
+        mock_cmd_list = MagicMock(side_effect=_filter_sku(fake_cmd))
+
         with (
             patch("api.main.get_engine", return_value=MagicMock()),
             patch("api.main.commercial_decision_store.get_escalation_states", return_value={}),
@@ -210,20 +234,14 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
                 {"id": "c1", "sku": "OIL-1"},
                 {"id": "c2", "sku": "SNK-1"},
             ]),
-            patch("api.main.commercial_decision_store.list_recommendations", return_value=fake_comm),
+            patch("api.main.commercial_decision_store.list_recommendations", mock_comm_list),
             patch("api.main.commercial_decision_store.get_recommendation", return_value=fake_comm[1]),
-            patch("api.main.commercial_decision_store.list_escalations", return_value=fake_comm),
-            patch("api.main.inventory_recommendation_store.list_recommendations", return_value=[
-                {"recommendation_id": str(oils_id), "sku": "OIL-1", "status": "PENDING", "action_type": "TRANSFER"},
-                {"recommendation_id": str(snacks_id), "sku": "SNK-1", "status": "PENDING", "action_type": "TRANSFER"},
-            ]),
+            patch("api.main.commercial_decision_store.list_escalations", mock_comm_esc),
+            patch("api.main.inventory_recommendation_store.list_recommendations", mock_inv_list),
             patch("api.main.inventory_recommendation_store.get_recommendation", return_value={
                 "recommendation_id": str(snacks_id), "sku": "SNK-1",
             }),
-            patch("api.main.commodity_recommendation_store.list_recommendations", return_value=[
-                {"recommendation_id": str(oils_id), "sku": "OIL-1", "status": "PENDING", "recommended_action": "HOLD", "escalation_required": False},
-                {"recommendation_id": str(snacks_id), "sku": "SNK-1", "status": "PENDING", "recommended_action": "HOLD", "escalation_required": True},
-            ]),
+            patch("api.main.commodity_recommendation_store.list_recommendations", mock_cmd_list),
             patch("api.main.commodity_recommendation_store.get_recommendation", return_value={
                 "recommendation_id": str(snacks_id), "sku": "SNK-1",
             }),
@@ -238,6 +256,9 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
                 assert [c["id"] for c in client.get("/api/conflicts").json()] == ["c1"]
                 # Commercial list, category bypass filter, summary, and detail endpoints
                 assert [r["sku"] for r in client.get("/api/commercial/recommendations").json()["items"]] == ["OIL-1"]
+                assert mock_comm_list.call_args.kwargs["allowed_categories"] == frozenset({"cooking_oils"})
+                assert [r["sku"] for r in client.get("/api/commercial/escalations").json()["items"]] == ["OIL-1"]
+                assert mock_comm_esc.call_args.kwargs["allowed_categories"] == frozenset({"cooking_oils"})
                 assert client.get("/api/commercial/recommendations?category=snacks").json()["items"] == []
                 comm_sum = client.get("/api/commercial/summary").json()
                 assert comm_sum["by_status"] == {"PENDING": 1}

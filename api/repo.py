@@ -674,12 +674,52 @@ def list_conflicts(engine: Engine, status: str | None = None) -> list[dict[str, 
         return [_jsonable(dict(r)) for r in conn.execute(text(sql), {"status": status} if status else {}).mappings()]
 
 
-def audit_log(engine: Engine, limit: int, subject: str | None) -> dict[str, Any]:
+def audit_log(
+    engine: Engine,
+    limit: int,
+    subject: str | None,
+    *,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+    actor_id: str | None = None,
+) -> dict[str, Any]:
+    clauses: list[str] = []
+    params: dict[str, Any] = {"limit": limit}
+    if subject:
+        clauses.append("subject = :subject")
+        params["subject"] = subject
+    if allowed_categories is not None:
+        params["_allowed_cats"] = sorted(allowed_categories)
+        params["_actor_id"] = actor_id or ""
+        clauses.append(
+            "("
+            "(action IN ('SUBMISSION_DRAFT_CREATED', 'SUBMISSION_DRAFT_DELETED') AND actor = :_actor_id) "
+            "OR ("
+            "action NOT IN ('SUBMISSION_DRAFT_CREATED', 'SUBMISSION_DRAFT_DELETED') "
+            "AND ("
+            "CASE "
+            "WHEN NULLIF(btrim(COALESCE(payload->>'category', '')), '') IS NOT NULL "
+            "THEN btrim(payload->>'category') = ANY(CAST(:_allowed_cats AS text[])) "
+            "WHEN NULLIF(btrim(COALESCE(payload->>'sku', '')), '') IS NOT NULL "
+            "THEN EXISTS ("
+            "SELECT 1 FROM core.product _cp "
+            "WHERE _cp.sku = btrim(payload->>'sku') "
+            "AND _cp.category = ANY(CAST(:_allowed_cats AS text[]))"
+            ") "
+            "ELSE FALSE "
+            "END"
+            ")"
+            ")"
+            ")"
+        )
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with engine.connect() as conn:
-        rows = conn.execute(text(f"""
-            SELECT seq, ts, actor, action, subject, payload, prev_hash, hash FROM audit.log
-            {"WHERE subject = :subject" if subject else ""}
-            ORDER BY seq DESC LIMIT :limit"""), {"limit": limit, "subject": subject}).mappings()
+        rows = conn.execute(
+            text(
+                f"SELECT seq, ts, actor, action, subject, payload, prev_hash, hash "
+                f"FROM audit.log {where} ORDER BY seq DESC LIMIT :limit"
+            ),
+            params,
+        ).mappings()
         items = [_jsonable(dict(r)) for r in rows]
         chain = audit.verify_chain(conn)
     return {"chain": chain, "items": items}
