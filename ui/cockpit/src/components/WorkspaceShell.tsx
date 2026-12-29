@@ -6,6 +6,9 @@ import { WorkspaceSidebar, type WorkspaceSection } from "./WorkspaceSidebar";
 
 export const SECTION_LABELS: Record<WorkspaceSection, string> = {
   decisions: "Decisions",
+  submissions: "My Submissions",
+  review_queue: "Review Queue",
+  team_review: "Team Review",
   history: "History",
   notifications: "Notifications",
   todo: "To do list",
@@ -17,8 +20,12 @@ export interface WorkspaceShellProps {
   active: WorkspaceSection;
   pendingCount?: number | null;
   pendingTitle?: string;
+  permissions?: string[];
   principal?: PrincipalInfo | null;
   identityState?: IdentityState;
+  authMode?: "demo" | "deny" | "oidc" | null;
+  accountLabel?: string | null;
+  onSignOut?: () => void;
   onRetryIdentity?: () => void;
   onSwitchDemoPrincipal?: (nextPrincipal: string) => void;
   liveError: boolean;
@@ -32,8 +39,12 @@ export function WorkspaceShell({
   active,
   pendingCount,
   pendingTitle,
+  permissions,
   principal,
   identityState,
+  authMode,
+  accountLabel,
+  onSignOut,
   onRetryIdentity,
   onSwitchDemoPrincipal,
   liveError,
@@ -50,6 +61,7 @@ export function WorkspaceShell({
         active={active}
         pendingCount={pendingCount}
         pendingTitle={pendingTitle}
+        permissions={permissions ?? principal?.permissions}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
       />
@@ -59,6 +71,9 @@ export function WorkspaceShell({
           sectionLabel={SECTION_LABELS[active]}
           principal={principal}
           identityState={identityState}
+          authMode={authMode}
+          accountLabel={accountLabel}
+          onSignOut={onSignOut}
           onRetryIdentity={onRetryIdentity}
           onSwitchDemoPrincipal={onSwitchDemoPrincipal}
           liveError={liveError}

@@ -3,11 +3,16 @@
 Integration tests use the separate `uc4_test` database: it is reset, migrated and
 re-seeded once per test session, so tests never touch your demo data.
 """
+import os
+
 import pytest
 from sqlalchemy import text
 
 from infra.db import get_engine
 from infra.settings import get_settings
+
+# Ensure pytest runs under the explicit `testing` profile (never weakening production defaults).
+os.environ.setdefault("APP_ENV", "testing")
 
 
 def _db_available(url: str) -> bool:

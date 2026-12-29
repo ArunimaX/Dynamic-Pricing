@@ -658,7 +658,12 @@ def test_15_api_response_compatibility_with_frontend():
     app = create_app("postgresql://unused:unused@127.0.0.1:5433/unused", auth_mode="demo")
     client = TestClient(app)
     hdr = {"X-UC4-Demo-Principal": "demo.pricing.manager"}
-    with patch("infra.commercial_decision_store.get_recommendation", return_value=fake_row):
+    from unittest.mock import MagicMock
+    with (
+        patch("api.main.get_engine", return_value=MagicMock()),
+        patch("infra.commercial_decision_store.get_escalation_states", return_value={}),
+        patch("infra.commercial_decision_store.get_recommendation", return_value=fake_row),
+    ):
         r_det = client.get(f"/api/commercial/recommendations/{rec_id}", headers=hdr)
         r_ev = client.get(f"/api/commercial/recommendations/{rec_id}/evidence", headers=hdr)
 

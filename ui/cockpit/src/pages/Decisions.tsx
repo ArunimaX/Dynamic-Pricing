@@ -18,7 +18,6 @@ import {
   formatActionLabel,
   formatEnumLabel,
   formatEvidenceRefSummary,
-  formatStatusLabel,
   getAgentContribution,
   getCommoditySummary,
   getInventorySnapshotDetails,
@@ -30,11 +29,15 @@ import {
   shortInfluenceLabel,
   snapString,
   snapStringArray,
-  statusPillClasses,
 } from "../components/provenance";
 import { formatDecimal } from "../format";
 import {
-  deriveWritePermissions,
+  deriveDecisionActionEligibility,
+  deriveDisplayStatus,
+  deriveFinancialDisplay,
+  type OpenEscalationSummary,
+} from "../lib/decisionEligibility";
+import {
   FAIL_CLOSED_IDENTITY_STATE,
   type IdentityState,
 } from "../lib/identityState";
@@ -358,47 +361,42 @@ export function Decisions({
         </div>
       )}
 
-      {/* Commercial KPI strip */}
+      {/* Commercial KPI strip — distinct, non-double-counted Phase 7C-3 counters */}
       <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard
-          label="Pending decisions"
-          value={formatMetricValue(summaryState.metrics.pending)}
+          label="Awaiting Pricing Manager"
+          value={
+            typeof commSummary.data?.awaiting_manager === "number"
+              ? String(commSummary.data.awaiting_manager)
+              : formatMetricValue(summaryState.metrics.pending)
+          }
           sub={
             summaryState.status === "loading"
               ? "Loading decision summary…"
-              : summaryState.metrics.pending === null
-                ? "Unavailable"
-                : summaryState.metrics.pending === 0
-                  ? "No pending decisions."
-                  : summaryState.isStale
-                    ? "Previously loaded · refresh failed"
+              : summaryState.metrics.pending === 0
+                ? "No pending decisions."
+                : summaryState.isStale
+                  ? "Previously loaded · refresh failed"
+                  : typeof commSummary.data?.awaiting_manager === "number"
+                    ? "Non-escalated pending reviews"
                     : "Awaiting human review"
           }
           classification={commSummary.data?.data_classification}
           isStale={summaryState.isStale}
         />
         <SummaryCard
-          label="Total consolidated"
-          value={formatMetricValue(summaryState.metrics.total)}
-          sub={
-            summaryState.metrics.total === null
-              ? summaryState.status === "loading" ? "Loading…" : "Unavailable"
-              : summaryState.isStale
-                ? "Previously loaded · refresh failed"
-                : "Commercial Decision Agent"
-          }
-          classification={commSummary.data?.data_classification}
-          isStale={summaryState.isStale}
-        />
-        <SummaryCard
-          label="Pending escalations"
+          label="Awaiting Category Director"
           value={formatMetricValue(summaryState.metrics.escalated)}
           sub={
             summaryState.metrics.escalated === null
               ? summaryState.status === "loading" ? "Loading…" : "Unavailable"
               : summaryState.isStale
                 ? "Previously loaded · refresh failed"
-                : "Requires category_director"
+                : commSummary.data?.team_review_schema_available === false
+                  ? "Team Review schema not applied"
+                  : (commSummary.data?.legacy_escalations_needing_reconciliation ?? 0) > 0
+                    ? `Persisted open escalations (${commSummary.data?.legacy_escalations_needing_reconciliation} legacy pending reconciliation)`
+                    : "Persisted open Team Review rows"
           }
           classification={commSummary.data?.data_classification}
           isStale={summaryState.isStale}
@@ -412,6 +410,23 @@ export function Decisions({
               : summaryState.isStale
                 ? "Previously loaded · refresh failed"
                 : "Execution disabled (human-only)"
+          }
+          classification={commSummary.data?.data_classification}
+          isStale={summaryState.isStale}
+        />
+        <SummaryCard
+          label="Total consolidated"
+          value={
+            typeof commSummary.data?.total_recommendations === "number"
+              ? String(commSummary.data.total_recommendations)
+              : formatMetricValue(summaryState.metrics.total)
+          }
+          sub={
+            summaryState.metrics.total === null
+              ? summaryState.status === "loading" ? "Loading…" : "Unavailable"
+              : summaryState.isStale
+                ? "Previously loaded · refresh failed"
+                : "Distinct Commercial recommendations"
           }
           classification={commSummary.data?.data_classification}
           isStale={summaryState.isStale}
@@ -638,7 +653,7 @@ export function Decisions({
                       )}
 
                       <span className="w-full truncate text-[12px] font-normal leading-[17px] text-[#536075]">
-                        {formatActionLabel(r.selected_action)} · {formatStatusLabel(r.status)}
+                        {formatActionLabel(r.selected_action)} · {deriveDisplayStatus(r).label}
                       </span>
 
                       <div className="flex flex-wrap items-center gap-[4px] pt-[1px]">
@@ -765,7 +780,7 @@ export function Decisions({
                 Need the team to weigh in?
               </p>
               <p className="text-[12px] font-normal leading-[18px] text-[#536075]">
-                Team-review handoff is not supported by the backend API. Check all pending items in To do list.
+                Review escalated decisions in Team Review or inspect all pending items in To do list.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-[8px]">
@@ -775,14 +790,12 @@ export function Decisions({
               >
                 View To do list
               </a>
-              <button
-                type="button"
-                disabled
-                title="Not supported by the backend API"
-                className="cursor-not-allowed rounded-[8px] border border-solid border-[#e2e7f0] bg-white/70 px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#68748a]"
+              <a
+                href="#/team-review"
+                className="inline-flex items-center rounded-[8px] border border-solid border-[#dbe2f4] bg-[#f2f4ff] px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#293d9e] no-underline hover:bg-[#e6ebff]"
               >
-                Send to team review
-              </button>
+                Open Team Review
+              </a>
             </div>
           </div>
         </section>
@@ -887,8 +900,8 @@ function BriefCommercialOverview({
               <h2 className="text-[20px] font-semibold leading-[26px] text-[#171e31]">
                 {r.sku} · {formatActionLabel(r.selected_action)}
               </h2>
-              <span className={`inline-flex rounded-full px-[9px] py-[3px] text-[11px] font-semibold ${statusPillClasses(r.status)}`}>
-                {formatStatusLabel(r.status)}
+              <span className={`inline-flex rounded-full px-[9px] py-[3px] text-[11px] font-semibold ${deriveDisplayStatus(r).pillClasses}`}>
+                {deriveDisplayStatus(r).label}
               </span>
               {schemaVer && (
                 <span
@@ -1188,8 +1201,8 @@ function FullCommercialAnalysis({
           <div className="flex flex-wrap items-center gap-[6px]">
             <ClassificationBadge value={r.data_classification} />
             <ExecutionBadge value={r.execution_status} />
-            <span className={`inline-flex rounded-full px-[9px] py-[4px] text-[11px] font-semibold ${statusPillClasses(r.status)}`}>
-              {formatStatusLabel(r.status)}
+            <span className={`inline-flex rounded-full px-[9px] py-[4px] text-[11px] font-semibold ${deriveDisplayStatus(r).pillClasses}`}>
+              {deriveDisplayStatus(r).label}
             </span>
           </div>
         </div>
@@ -1253,7 +1266,22 @@ function FullCommercialAnalysis({
                         </td>
                         <td className="py-[8px] pr-[10px]">{a.stock_feasible && a.admissible ? "Yes" : "No"}</td>
                         <td className="py-[8px] text-[11px] text-[#536075]">
-                          {formatEnumLabel(a.financial_status)}
+                          {(() => {
+                            const fin = deriveFinancialDisplay({
+                              financial_status: a.financial_status,
+                              net_contribution_low: a.net_incremental_impact_low,
+                              net_contribution_high: a.net_incremental_impact_high,
+                              selected_action: a.action_type,
+                            });
+                            return (
+                              <span
+                                title={fin.note ?? undefined}
+                                className={`inline-flex rounded-full px-[7px] py-[1px] text-[10px] font-semibold ${fin.badgeClasses}`}
+                              >
+                                {fin.label}
+                              </span>
+                            );
+                          })()}
                           {a.reason_codes.length > 0 && (
                             <span className="block font-mono text-[10px] text-[#68748a]">
                               {a.reason_codes.join(", ")}
@@ -1623,7 +1651,24 @@ function FullCommercialAnalysis({
             )}
           </div>
           <div className="flex flex-col gap-[6px] text-[12px] text-[#536075]">
-            <div><strong className="text-[#171e31]">Financial status:</strong> {sens?.financial_status ?? r.financial_status}</div>
+            {(() => {
+              const fin = deriveFinancialDisplay({
+                financial_status: sens?.financial_status ?? r.financial_status,
+                net_contribution_low: sens?.net_contribution_low ?? r.net_contribution_low,
+                net_contribution_high: sens?.net_contribution_high ?? r.net_contribution_high,
+                selected_action: r.selected_action,
+              });
+              return (
+                <div>
+                  <strong className="text-[#171e31]">Financial classification:</strong> {fin.label}
+                  {fin.rawBackendStatus && (
+                    <span className="ml-[4px] font-mono text-[10px] text-[#68748a]">
+                      (backend: {fin.rawBackendStatus})
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             <div><strong className="text-[#171e31]">Risk classification:</strong> {r.risk_classification}</div>
             <div><strong className="text-[#171e31]">Assumption sensitive:</strong> {(sens?.assumption_sensitive ?? r.assumption_sensitive) ? "Yes" : "No"}</div>
             <div><strong className="text-[#171e31]">Escalation required:</strong> {r.escalation_required ? "Yes (category_director authority)" : "No"}</div>
@@ -1781,7 +1826,7 @@ function DecisionExplanationSection({
   );
 }
 
-/** Shared Suggestion / Approve / Reject / Notes & Reason card preserving all safeguards (fail-closed UI-06). */
+/** Shared Suggestion / Approve / Reject / Team Review / Decision Reason card (Phase 7C-1). */
 function DecisionActionCard({
   rec: r,
   principal,
@@ -1797,9 +1842,12 @@ function DecisionActionCard({
 }) {
   const [reason, setReason] = useState("");
   const [ackRisk, setAckRisk] = useState(false);
-  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "reject" | "escalate" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [receiptMessage, setReceiptMessage] = useState<string | null>(null);
+  const [showEscalate, setShowEscalate] = useState(false);
+  const [escalateReason, setEscalateReason] = useState("");
+  const [openEscalation, setOpenEscalation] = useState<OpenEscalationSummary | null>(null);
 
   useEffect(() => {
     setReason("");
@@ -1807,39 +1855,118 @@ function DecisionActionCard({
     setBusy(null);
     setError(null);
     setReceiptMessage(null);
+    setShowEscalate(false);
+    setEscalateReason("");
   }, [r.recommendation_id, r.content_checksum, r.status]);
 
-  const requiresRiskAck =
-    r.assumption_sensitive || r.financial_status === "INSUFFICIENT_FINANCIAL_EVIDENCE";
+  const activePrincipal = identityState.principal ?? principal ?? null;
+  const canLookupTeamReview = Boolean(
+    activePrincipal?.permissions?.includes("review_escalated") ||
+      activePrincipal?.permissions?.includes("escalate_recommendation"),
+  );
+
+  // Best-effort lookup of any open Team Review escalation linked to this recommendation.
+  // Gracefully ignores 403/404/500/501 (e.g., databases without migration 024).
+  useEffect(() => {
+    let cancelled = false;
+    if (!canLookupTeamReview || r.status !== "PENDING") {
+      setOpenEscalation(null);
+      return;
+    }
+    api.teamReview
+      .list({ status: "OPEN" })
+      .then((res) => {
+        if (cancelled) return;
+        const match = (res?.items ?? []).find(
+          (e) => e.recommendation_id === r.recommendation_id && e.status === "OPEN",
+        );
+        setOpenEscalation(
+          match
+            ? {
+                escalation_id: match.escalation_id,
+                status: match.status,
+                submitting_manager_id: match.submitting_manager_id,
+                escalation_reason: match.escalation_reason,
+                created_at: match.created_at,
+              }
+            : null,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setOpenEscalation(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canLookupTeamReview, r.recommendation_id, r.status, activePrincipal?.actor_id]);
+
   const isPending = r.status === "PENDING";
   const trimmedLen = reason.trim().length;
   const reasonValid = trimmedLen >= 3 && trimmedLen <= 500;
+  const escalateReasonValid =
+    escalateReason.trim().length >= 3 && escalateReason.trim().length <= 500;
 
-  const perms = deriveWritePermissions(identityState, {
-    category: r.category,
-    status: r.status,
-    escalationRequired: r.escalation_required,
-    requiresRiskAck,
+  const eligibility = deriveDecisionActionEligibility({
+    rec: r,
+    identityState:
+      identityState.principal || identityState.status !== "error"
+        ? identityState
+        : {
+            ...identityState,
+            principal: null,
+          },
+    openEscalation,
     riskAcknowledged: ackRisk,
     reasonValid,
     busy: Boolean(busy),
   });
 
-  const activePrincipal = identityState.principal ?? principal ?? null;
-  const isIdentityBlocked =
-    perms.identityStatus === "loading" ||
-    perms.identityStatus === "error" ||
-    perms.identityStatus === "insufficient_scope";
-  const isViewer = activePrincipal?.role === "viewer";
-  const needsDirector = perms.needsDirectorForApproval;
-  const canApprove = perms.canApprove;
-  const canReject = perms.canReject;
+  async function submitEscalation() {
+    if (!eligibility.canEscalate || !escalateReasonValid || busy) {
+      return;
+    }
+    setBusy("escalate");
+    setError(null);
+    setReceiptMessage(null);
+    try {
+      const sourceSubmissionId =
+        r.evidence_snapshot && typeof r.evidence_snapshot.source_submission_id === "string"
+          ? r.evidence_snapshot.source_submission_id
+          : null;
+      const esc = await api.commercial.escalate(r.recommendation_id, {
+        reason: escalateReason.trim(),
+        shown_checksum: r.content_checksum,
+        source_submission_id: sourceSubmissionId,
+      });
+      const msg = `Escalated for team review · ${esc.escalation_id} · status ${esc.status}`;
+      setReceiptMessage(msg);
+      setOpenEscalation({
+        escalation_id: esc.escalation_id,
+        status: esc.status,
+        submitting_manager_id: activePrincipal?.actor_id ?? null,
+        escalation_reason: escalateReason.trim(),
+      });
+      setShowEscalate(false);
+      setEscalateReason("");
+      toast(msg);
+      onDecided();
+    } catch (e) {
+      setError(formatError(e));
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        onIdentityInvalidated?.();
+      } else if (e instanceof ApiError && e.status === 409) {
+        onDecided();
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function submitDecision(outcome: "approve" | "reject") {
-    const allowed = outcome === "approve" ? perms.canApprove : perms.canReject;
+    const allowed = outcome === "approve" ? eligibility.canApprove : eligibility.canReject;
     if (!allowed || !reasonValid || busy) {
-      if (isIdentityBlocked && perms.userMessage) {
-        setError(perms.userMessage);
+      if (eligibility.blockingReasons.length > 0) {
+        setError(eligibility.blockingReasons[0]);
       }
       return;
     }
@@ -1874,9 +2001,9 @@ function DecisionActionCard({
     <div className="grid grid-cols-1 gap-[16px] xl:grid-cols-2">
       <div className="flex flex-col gap-[12px] rounded-[12px] border border-solid border-[#e2e7f0] bg-white px-[18px] py-[16px]">
         <div className="flex flex-wrap items-center justify-between gap-[8px]">
-          <h3 className="text-[18px] font-semibold leading-[24px] text-[#171e31]">Suggestion</h3>
-          <span className={`inline-flex rounded-full px-[9px] py-[4px] text-[11px] font-semibold ${statusPillClasses(r.status)}`}>
-            {formatStatusLabel(r.status)}
+          <h3 className="text-[18px] font-semibold leading-[24px] text-[#171e31]">Suggestion &amp; Next Action</h3>
+          <span className={`inline-flex rounded-full px-[9px] py-[4px] text-[11px] font-semibold ${eligibility.displayStatus.pillClasses}`}>
+            {eligibility.displayStatus.label}
           </span>
         </div>
 
@@ -1888,42 +2015,73 @@ function DecisionActionCard({
             {r.explanation || "No narrative explanation returned by the backend."}
           </p>
           <p className="text-[11px] font-medium text-[#68748a]">
-            Explanation source: {r.explanation_source} · content_checksum: {r.content_checksum.slice(0, 12)}…
+            Approval authority: <strong>{eligibility.approvalAuthority}</strong> · Explanation source: {r.explanation_source} · checksum: {r.content_checksum.slice(0, 12)}…
           </p>
         </div>
 
+        {/* Distinct financial classification vs. operational feasibility badges */}
         <div className="flex flex-wrap items-center gap-[6px]">
+          <span
+            title={eligibility.financial.note ?? undefined}
+            className={`inline-flex rounded-full px-[9px] py-[3px] text-[11px] font-semibold ${eligibility.financial.badgeClasses}`}
+          >
+            {eligibility.financial.label}
+          </span>
+          <span
+            className={`inline-flex rounded-full px-[9px] py-[3px] text-[11px] font-semibold ${eligibility.feasibility.badgeClasses}`}
+          >
+            {eligibility.feasibility.label}
+          </span>
           <ClassificationBadge value={r.data_classification} />
           <ExecutionBadge value={r.execution_status} />
         </div>
 
-        {isPending && isIdentityBlocked && perms.userMessage && (
-          <div
-            role={perms.identityStatus === "error" ? "alert" : "status"}
-            className={`rounded-[8px] border border-solid p-[10px] text-[12px] ${
-              perms.identityStatus === "error"
-                ? "border-[#ebcdd3] bg-[#fdf2f4] text-[#a13447]"
-                : "border-[#e2e7f0] bg-[#f7f9fc] text-[#536075]"
-            }`}
-          >
-            {perms.userMessage}
-            {isViewer && activePrincipal ? ` (${activePrincipal.actor_id})` : ""}
-          </div>
+        {eligibility.feasibility.reasonCodes.length > 0 && (
+          <p className="font-mono text-[11px] text-[#68748a]">
+            Reason codes: {eligibility.feasibility.reasonCodes.join(", ")}
+          </p>
         )}
 
-        {!isIdentityBlocked && needsDirector && isPending && (
+        {/* Linked Team Review escalation context */}
+        {openEscalation && (
           <div className="rounded-[8px] border border-solid border-[#f2d39c] bg-[#fff2da] p-[10px] text-[12px] text-[#805118]">
-            Escalated recommendation requires <strong>category_director</strong> authority to approve. Current principal ({activePrincipal?.actor_id}) is not switched automatically.
+            <div className="flex flex-wrap items-center justify-between gap-[6px]">
+              <strong>Open Team Review Escalation ({openEscalation.status})</strong>
+              <a href="#/team-review" className="font-semibold text-[#293d9e] hover:underline">
+                {activePrincipal?.role === "pricing_manager" ? "Track Team Review →" : "Open Team Review →"}
+              </a>
+            </div>
+            {openEscalation.submitting_manager_id && (
+              <p className="mt-[2px]">Submitted by: {openEscalation.submitting_manager_id}</p>
+            )}
+            {openEscalation.created_at && (
+              <p className="mt-[2px]">Submitted at: {openEscalation.created_at}</p>
+            )}
+            {openEscalation.escalation_reason && (
+              <p className="mt-[2px]">Reason: {openEscalation.escalation_reason}</p>
+            )}
           </div>
         )}
 
-        {isPending && requiresRiskAck && !isIdentityBlocked && !needsDirector && (
+        {/* Clear next-action guidance + exact blocking reasons (never unexplained disabled buttons) */}
+        <div className="rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] p-[10px] text-[12px] text-[#4c5568]">
+          <p className="font-semibold text-[#171e31]">Permitted next action: {eligibility.nextActionLabel}</p>
+          {eligibility.blockingReasons.length > 0 && (
+            <ul className="mt-[4px] list-disc pl-[18px] text-[11px] leading-[17px] text-[#536075]">
+              {eligibility.blockingReasons.map((msg) => (
+                <li key={msg}>{msg}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {isPending && eligibility.requiresRiskAck && eligibility.canAckRisk && (
           <label className="flex items-start gap-[8px] text-[12px] leading-[18px] text-[#4c5568]">
             <input
               type="checkbox"
               checked={ackRisk}
               onChange={(e) => setAckRisk(e.target.checked)}
-              disabled={!perms.canAckRisk}
+              disabled={!eligibility.canAckRisk}
               className="mt-[2px]"
             />
             <span>
@@ -1945,47 +2103,129 @@ function DecisionActionCard({
         )}
 
         <div className="mt-auto flex flex-wrap items-center gap-[8px] pt-[4px]">
-          <button
-            type="button"
-            disabled={!canApprove}
-            onClick={() => submitDecision("approve")}
-            className="cursor-pointer rounded-[8px] border-0 bg-[#3b4db6] px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-white hover:bg-[#3141a0] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {busy === "approve" ? "Submitting…" : "Approve suggestion"}
-          </button>
-          <button
-            type="button"
-            disabled={!canReject}
-            onClick={() => submitDecision("reject")}
-            className="cursor-pointer rounded-[8px] border border-solid border-[#ebcdd3] bg-white px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#a13447] hover:bg-[#fdf2f4] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {busy === "reject" ? "Submitting…" : "Reject"}
-          </button>
+          {eligibility.showDecisionControls && (
+            <>
+              <button
+                type="button"
+                disabled={!eligibility.canApprove}
+                title={!eligibility.canApprove ? eligibility.blockingReasons.join(" · ") : undefined}
+                onClick={() => submitDecision("approve")}
+                className="cursor-pointer rounded-[8px] border-0 bg-[#3b4db6] px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-white hover:bg-[#3141a0] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {busy === "approve" ? "Submitting…" : "Approve suggestion"}
+              </button>
+              <button
+                type="button"
+                disabled={!eligibility.canReject}
+                title={!eligibility.canReject ? eligibility.blockingReasons.join(" · ") : undefined}
+                onClick={() => submitDecision("reject")}
+                className="cursor-pointer rounded-[8px] border border-solid border-[#ebcdd3] bg-white px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#a13447] hover:bg-[#fdf2f4] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {busy === "reject" ? "Submitting…" : "Reject"}
+              </button>
+            </>
+          )}
+          {eligibility.showEscalate && (
+            <button
+              type="button"
+              disabled={!eligibility.canEscalate}
+              onClick={() => setShowEscalate((prev) => !prev)}
+              className="cursor-pointer rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#293d9e] hover:bg-[#f2f4ff] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Send for team review
+            </button>
+          )}
+          {eligibility.showTeamReviewLink && !openEscalation && (
+            <a
+              href="#/team-review"
+              className="inline-flex items-center rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#293d9e] no-underline hover:bg-[#f2f4ff]"
+            >
+              {activePrincipal?.role === "pricing_manager" ? "Track Team Review →" : "Open Team Review →"}
+            </a>
+          )}
+          {eligibility.showSubmissionsLink && (
+            <a
+              href="#/submissions"
+              className="inline-flex items-center rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[12px] py-[9px] text-[13px] font-semibold leading-[19px] text-[#293d9e] no-underline hover:bg-[#f2f4ff]"
+            >
+              Submit observation in My Submissions →
+            </a>
+          )}
         </div>
+
+        {eligibility.showEscalate && showEscalate && (
+          <div className="flex flex-col gap-[8px] rounded-[8px] border border-solid border-[#dbe2f4] bg-[#f7f9fc] p-[12px]">
+            <label className="text-[12px] font-semibold text-[#171e31]">
+              Team Review Escalation Reason (persisted with escalation record)
+            </label>
+            <textarea
+              value={escalateReason}
+              onChange={(e) => setEscalateReason(e.target.value)}
+              maxLength={500}
+              placeholder="Explain why this recommendation needs Category Director review…"
+              className="min-h-[64px] w-full resize-y rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[10px] py-[8px] font-sans text-[12px] text-[#171e31] focus:border-[#3b4db6] focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <button
+                type="button"
+                disabled={!escalateReasonValid || Boolean(busy)}
+                onClick={() => submitEscalation()}
+                className="cursor-pointer rounded-[8px] border-0 bg-[#293d9e] px-[12px] py-[7px] text-[12px] font-semibold text-white hover:bg-[#1f3080] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {busy === "escalate" ? "Escalating…" : "Confirm escalation"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEscalate(false);
+                  setEscalateReason("");
+                }}
+                className="cursor-pointer rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[12px] py-[7px] text-[12px] font-semibold text-[#4c5568]"
+              >
+                Cancel
+              </button>
+              <span className="text-[11px] text-[#536075]">
+                {escalateReason.trim().length}/500 characters
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
-      <div className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-[#e2e7f0] bg-white px-[18px] py-[16px]">
-        <div className="flex flex-col gap-[3px]">
-          <h3 className="text-[18px] font-semibold leading-[24px] text-[#171e31]">Notes & Reason</h3>
-          <p className="text-[13px] font-normal leading-[19px] text-[#536075]">
-            Required decision reason (3–500 chars) submitted with Approve or Reject. Standalone notes are not saved by the backend.
-          </p>
+      {eligibility.showDecisionReasonForm && (
+        <div className="flex flex-col gap-[10px] rounded-[12px] border border-solid border-[#e2e7f0] bg-white px-[18px] py-[16px]">
+          <div className="flex flex-col gap-[3px]">
+            <h3 className="text-[18px] font-semibold leading-[24px] text-[#171e31]">Decision Reason</h3>
+            <p className="text-[13px] font-normal leading-[19px] text-[#536075]">
+              Required (3–500 chars) and persisted atomically with Approve or Reject in the approval and audit records.
+            </p>
+          </div>
+          <textarea
+            aria-label="Decision reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            disabled={!eligibility.canEditReason}
+            maxLength={500}
+            placeholder="Enter the mandatory decision reason to enable Approve or Reject…"
+            className="min-h-[96px] w-full resize-y rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[12px] py-[10px] font-sans text-[13px] leading-[19px] text-[#171e31] placeholder:text-[#68748a] focus:border-[#3b4db6] focus:outline-none disabled:opacity-60"
+          />
+          <div className="flex items-center justify-between gap-[8px]">
+            <p className="text-[11px] text-[#536075]">
+              {trimmedLen}/500 characters{!reasonValid && isPending && eligibility.canEditReason && " · minimum 3 characters required"}
+            </p>
+            <span className="text-[11px] font-medium text-[#68748a]">Persisted with decision</span>
+          </div>
+          <div className="mt-auto rounded-[8px] border border-solid border-[#edf1f6] bg-[#f9fafc] p-[10px] text-[11px] leading-[16px] text-[#536075]">
+            <strong className="text-[#171e31]">Need to record an observation or note instead?</strong>{" "}
+            Persistent field notes, photos, and follow-up comments belong in{" "}
+            <a href="#/submissions" className="font-semibold text-[#293d9e] hover:underline">
+              My Submissions
+            </a>
+            . Escalation context for directors is persisted inside the{" "}
+            <strong>Team Review Escalation Reason</strong> above.
+          </div>
         </div>
-        <textarea
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          disabled={!perms.canEditReason}
-          maxLength={500}
-          placeholder="Write the decision reason before approving or rejecting…"
-          className="min-h-[96px] w-full resize-y rounded-[8px] border border-solid border-[#e2e7f0] bg-[#f7f9fc] px-[12px] py-[10px] font-sans text-[13px] leading-[19px] text-[#171e31] placeholder:text-[#68748a] focus:border-[#3b4db6] focus:outline-none disabled:opacity-60"
-        />
-        <div className="flex items-center justify-between gap-[8px]">
-          <p className="text-[11px] text-[#536075]">
-            {trimmedLen}/500 characters{!reasonValid && isPending && " · minimum 3 characters"}
-          </p>
-          <span className="text-[11px] font-medium text-[#68748a]">Persisted on decision only</span>
-        </div>
-      </div>
+      )}
     </div>
   );
 }

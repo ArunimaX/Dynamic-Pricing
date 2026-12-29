@@ -13,11 +13,50 @@ const HEX64_A = "a".repeat(64);
 const HEX64_B = "b".repeat(64);
 const HEX64_C = "c".repeat(64);
 
+export const ME_EMPLOYEE = {
+  actor_id: "simulated:demo.employee",
+  role: "employee_contributor",
+  allowed_categories: ["cooking_oils", "snacks"],
+  simulated: true,
+  auth_mode: "demo",
+  available_demo_principals: [
+    "demo.category.director",
+    "demo.employee",
+    "demo.oils.manager",
+    "demo.pricing.manager",
+    "demo.viewer",
+  ],
+  permissions: [
+    "respond_info_request",
+    "save_draft",
+    "submit_observation",
+    "view_data",
+    "view_own_submissions",
+    "write_notes",
+  ],
+};
+
 export const ME_PRICING_MANAGER = {
   actor_id: "simulated:demo.pricing.manager",
   role: "pricing_manager",
   allowed_categories: null,
   simulated: true,
+  permissions: [
+    "accept_submission",
+    "approve_recommendation",
+    "convert_submission",
+    "decline_submission",
+    "escalate_recommendation",
+    "reject_recommendation",
+    "request_info",
+    "respond_info_request",
+    "save_draft",
+    "submit_observation",
+    "view_data",
+    "view_own_submissions",
+    "view_team_submissions",
+    "write_notes",
+  ],
 };
 
 export const ME_DIRECTOR = {
@@ -25,6 +64,23 @@ export const ME_DIRECTOR = {
   role: "category_director",
   allowed_categories: null,
   simulated: true,
+  permissions: [
+    "accept_submission",
+    "approve_recommendation",
+    "convert_submission",
+    "decline_submission",
+    "escalate_recommendation",
+    "reject_recommendation",
+    "request_info",
+    "respond_info_request",
+    "review_escalated",
+    "save_draft",
+    "submit_observation",
+    "view_data",
+    "view_own_submissions",
+    "view_team_submissions",
+    "write_notes",
+  ],
 };
 
 export const ME_OILS_MANAGER = {
@@ -32,6 +88,7 @@ export const ME_OILS_MANAGER = {
   role: "pricing_manager",
   allowed_categories: ["cooking_oils"],
   simulated: true,
+  permissions: ME_PRICING_MANAGER.permissions,
 };
 
 export const ME_VIEWER = {
@@ -39,6 +96,7 @@ export const ME_VIEWER = {
   role: "viewer",
   allowed_categories: null,
   simulated: true,
+  permissions: ["view_data"],
 };
 
 export const ME_MALFORMED = {
@@ -378,6 +436,14 @@ export const COMMERCIAL_RECS = [
     recommendation_id: REC_V2_PENDING_ESC_ID,
     sku: "OIL-001",
     escalation_required: true,
+    team_escalation_state: "OPEN_TEAM_REVIEW",
+    open_team_escalation: {
+      escalation_id: "esc-fixture-oil-001",
+      status: "OPEN",
+      submitting_manager_id: "simulated:demo.pricing.manager",
+      escalation_reason: "Fixture escalation awaiting Category Director review.",
+      created_at: "2026-11-29T09:15:00Z",
+    },
     status: "PENDING",
     explanation: "Escalated commercial hold recommendation linked to Sunflower Oil cost estimate and separate commodity recommendation.",
   }),
@@ -605,6 +671,8 @@ export interface MockApiOptions {
   products?: Record<string, unknown>[];
   audit?: typeof AUDIT_FIXTURE;
   overrideTodoPending?: Array<Record<string, unknown>>;
+  authConfig?: unknown;
+  authConfigStatus?: number;
 }
 
 export interface RecordedRequest {
@@ -644,6 +712,27 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
 
     if (p === "/api/health") {
       await fulfillJson(route, HEALTH_FIXTURE);
+      return;
+    }
+
+    if (p === "/api/auth/config") {
+      if (options.authConfigStatus && options.authConfigStatus >= 400) {
+        await fulfillJson(route, { detail: "Auth config unavailable" }, options.authConfigStatus);
+        return;
+      }
+      await fulfillJson(
+        route,
+        options.authConfig ?? {
+          auth_mode: "demo",
+          available_demo_principals: [
+            "demo.category.director",
+            "demo.employee",
+            "demo.oils.manager",
+            "demo.pricing.manager",
+            "demo.viewer",
+          ],
+        },
+      );
       return;
     }
 
@@ -903,6 +992,21 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
 
     if (p === "/api/audit") {
       await fulfillJson(route, options.audit ?? AUDIT_FIXTURE);
+      return;
+    }
+
+    if (p === "/api/submissions/mine" || p === "/api/submissions") {
+      await fulfillJson(route, { items: [], count: 0 });
+      return;
+    }
+
+    if (p === "/api/team-review") {
+      await fulfillJson(route, { items: [], count: 0 });
+      return;
+    }
+
+    if (p === "/api/workflow-notifications") {
+      await fulfillJson(route, { items: [], count: 0 });
       return;
     }
 

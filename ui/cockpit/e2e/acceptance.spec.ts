@@ -35,7 +35,7 @@ test("Scenario 1: Decisions overview, pagination, exact SKU server search, and e
 
   await page.goto("/#/decisions");
   await expect(page.getByRole("heading", { name: "Decisions", level: 1 })).toBeVisible();
-  await expect(page.getByText("Pending decisions")).toBeVisible();
+  await expect(page.getByText("Awaiting Pricing Manager")).toBeVisible();
   await expect(page.getByText("OIL-001").first()).toBeVisible();
 
   // Switch page size to 5 -> Page 1 of 2
@@ -302,15 +302,15 @@ test("Scenario 5: Demo identity selector stays hidden and loading/error/malforme
 
   // While /api/me is deterministically held open, ALL write controls must stay disabled
   await expect(page.getByText("Verifying your identity…").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Reject" })).toBeDisabled();
-  await expect(page.getByPlaceholder(/Write the decision reason/i)).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toHaveCount(0);
+  await expect(page.getByLabel("Decision reason")).toHaveCount(0);
 
   // Release /api/me -> selector remains hidden because /api/me lacks auth_mode & available_demo_principals
   releaseMe();
   await expect(page.getByText(/simulated:demo\.pricing\.manager/)).toBeVisible();
   await expect(page.locator('select[aria-label="Switch demo identity"]')).toHaveCount(0);
-  await expect(page.getByPlaceholder(/Write the decision reason/i)).toBeEnabled();
+  await expect(page.getByLabel("Decision reason")).toBeEnabled();
   expect(mock.mutations).toHaveLength(0);
 });
 
@@ -320,17 +320,17 @@ test("Scenario 5b: Failed or malformed /api/me and viewer/out-of-scope disable w
   // Failed /api/me (HTTP 403)
   await installMockApi(page, { meStatus: 403 });
   await page.goto(`/#/decisions/${REC_V2_PENDING_OK_ID}`);
-  await expect(page.getByText(/Unable to verify identity/i).first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Reject" })).toBeDisabled();
-  await expect(page.getByPlaceholder(/Write the decision reason/i)).toBeDisabled();
+  await expect(page.getByText(/Unable to verify/i).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toHaveCount(0);
+  await expect(page.getByLabel("Decision reason")).toHaveCount(0);
 });
 
 test("Scenario 5c: Malformed /api/me fails closed", async ({ page }) => {
   await installMockApi(page, { me: ME_MALFORMED });
   await page.goto(`/#/decisions/${REC_V2_PENDING_OK_ID}`);
-  await expect(page.getByText(/Unable to verify identity/i).first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
+  await expect(page.getByText(/Unable to verify/i).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
 });
 
 test("Scenario 5d: Viewer and category-restricted principals are blocked from unauthorized writes", async ({
@@ -338,16 +338,17 @@ test("Scenario 5d: Viewer and category-restricted principals are blocked from un
 }) => {
   await installMockApi(page, { me: ME_VIEWER });
   await page.goto(`/#/decisions/${REC_V2_PENDING_OK_ID}`);
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Reject" })).toBeDisabled();
-  await expect(page.getByPlaceholder(/Write the decision reason/i)).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toHaveCount(0);
+  await expect(page.getByLabel("Decision reason")).toHaveCount(0);
 
   // Category-restricted manager opening a snacks recommendation
   await page.unroute("**/api/**");
   await installMockApi(page, { me: ME_OILS_MANAGER });
   await page.goto(`/#/decisions/${REC_V2_PAGE2_A_ID}`);
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Reject" })).toBeDisabled();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toHaveCount(0);
 });
 
 // ---------------------------------------------------------------------------
@@ -362,7 +363,7 @@ test("Scenario 6: Escalation, risk acknowledgement, reason validation, and termi
   await page.goto(`/#/decisions/${REC_V2_PENDING_OK_ID}`);
   const approve = page.getByRole("button", { name: "Approve suggestion" });
   const reject = page.getByRole("button", { name: "Reject" });
-  const reasonBox = page.getByPlaceholder(/Write the decision reason/i);
+  const reasonBox = page.getByLabel("Decision reason");
   const ack = page.getByRole("checkbox");
 
   await expect(approve).toBeDisabled();
@@ -377,9 +378,9 @@ test("Scenario 6: Escalation, risk acknowledgement, reason validation, and termi
 
   // Terminal APPROVED record disables everything (do NOT submit!)
   await page.goto(`/#/decisions/${REC_V2_APPROVED_ID}`);
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Reject" })).toBeDisabled();
-  await expect(page.getByPlaceholder(/Write the decision reason/i)).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toHaveCount(0);
+  await expect(page.getByLabel("Decision reason")).toHaveCount(0);
 
   expect(mock.mutations).toHaveLength(0);
 });
@@ -389,10 +390,11 @@ test("Scenario 6b: Escalated approval requires category_director (pricing_manage
 }) => {
   const mock = await installMockApi(page); // pricing_manager
   await page.goto(`/#/decisions/${REC_V2_PENDING_ESC_ID}`);
-  await expect(page.getByText(/requires/i).filter({ hasText: /category_director/i }).first()).toBeVisible();
-  await page.getByPlaceholder(/Write the decision reason/i).fill("Manager reason");
-  await expect(page.getByRole("button", { name: "Approve suggestion" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Reject" })).toBeEnabled();
+  await expect(page.getByText(/Awaiting Category Director Review/i).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve suggestion" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reject" })).toHaveCount(0);
+  await expect(page.getByLabel("Decision reason")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Track Team Review/ })).toBeVisible();
   expect(mock.mutations).toHaveLength(0);
 });
 

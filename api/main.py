@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from api import repo
+from api.collaboration_routes import register_collaboration_routes
 from contracts import DecisionRequest
 from contracts.commercial_decisions import CommercialDecisionRequest
 from contracts.commodity_recommendations import CommodityDecisionRequest
@@ -21,9 +22,26 @@ from infra import (
     forecast_store,
     inventory_recommendation_store,
 )
-from infra.auth import DEMO_HEADER, Principal, authorize_decision, resolve_principal
+from infra.auth import (
+    DEMO_HEADER,
+    DEMO_PRINCIPALS,
+    Principal,
+    authorize_decision,
+    category_in_scope,
+    org_assignment_summary,
+    permissions_for_role,
+    resolve_principal,
+)
 from infra.db import get_engine
-from infra.settings import get_settings
+from infra.scoping import (
+    assert_category_readable,
+    audit_entry_visible,
+    filter_by_category,
+    load_sku_categories,
+    summarize_by_key,
+)
+from infra.security import RateLimitMiddleware, SecurityHeadersMiddleware, install_error_handlers
+from infra.settings import get_settings, validate_auth_settings
 
 
 def get_principal(request: Request) -> Principal:
@@ -31,25 +49,52 @@ def get_principal(request: Request) -> Principal:
     return resolve_principal(request)
 
 
-def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> FastAPI:
+def create_app(
+    db_url: str | None = None,
+    *,
+    auth_mode: str | None = None,
+    app_env: str | None = None,
+    jwks_cache: Any = None,
+) -> FastAPI:
     """App factory: tests pass the test database URL; normal runs use DATABASE_URL."""
-    app = FastAPI(title="UC4 Pricing Cockpit API", version="1.1.0")
+    # Fail closed at startup on invalid APP_ENV / AUTH_MODE or incomplete OIDC configuration.
+    resolved_env, resolved_mode = validate_auth_settings(app_env=app_env, auth_mode=auth_mode)
+
+    cfg = get_settings()
+    app = FastAPI(title="UC4 Pricing Cockpit API", version="1.2.0")
+    install_error_handlers(app)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[get_settings().ui_origin],
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", DEMO_HEADER],
+        allow_origins=[cfg.ui_origin],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "Authorization", DEMO_HEADER],
     )
+    app.add_middleware(
+        RateLimitMiddleware,
+        enabled=cfg.rate_limit_enabled,
+        window_seconds=cfg.rate_limit_window_seconds,
+        default_limit=cfg.rate_limit_default_per_window,
+        write_limit=cfg.rate_limit_write_per_window,
+        auth_limit=cfg.rate_limit_auth_per_window,
+        trust_proxy_headers=cfg.trust_proxy_headers,
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
 
     def engine():
         return get_engine(db_url)
 
     def _principal_dep(request: Request) -> Principal:
-        return resolve_principal(request, auth_mode=auth_mode)
+        return resolve_principal(
+            request,
+            auth_mode=auth_mode,
+            app_env=app_env,
+            jwks_cache=jwks_cache,
+        )
 
-    # Bind dependency only when caller supplied explicit auth_mode; otherwise use get_principal
-    # so app.dependency_overrides[get_principal] works seamlessly in tests.
-    active_principal_dep = _principal_dep if auth_mode is not None else get_principal
+    # Bind dependency only when caller supplied explicit auth/env/jwks overrides;
+    # otherwise use get_principal so app.dependency_overrides[get_principal] works seamlessly in tests.
+    has_override_args = auth_mode is not None or app_env is not None or jwks_cache is not None
+    active_principal_dep = _principal_dep if has_override_args else get_principal
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -58,34 +103,73 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         except Exception as exc:
             raise HTTPException(503, f"database unavailable: {type(exc).__name__}") from exc
 
+    @app.get("/api/auth/config")
+    def auth_config() -> dict[str, Any]:
+        """Non-sensitive read-only bootstrap config so the SPA knows which auth mode to initialize.
+
+        Exposes `available_demo_principals` ONLY in `demo` mode. Never exposes secrets or tokens.
+        """
+        payload: dict[str, Any] = {"auth_mode": resolved_mode}
+        if resolved_mode == "demo":
+            payload["available_demo_principals"] = sorted(DEMO_PRINCIPALS.keys())
+        return payload
+
     @app.get("/api/me")
     def me(principal: Principal = Depends(active_principal_dep)) -> dict[str, Any]:
-        return {
+        resp: dict[str, Any] = {
             "actor_id": principal.actor_id,
             "role": principal.role,
             "allowed_categories": sorted(principal.allowed_categories) if principal.allowed_categories is not None else None,
+            "allowed_stores": sorted(principal.allowed_stores) if principal.allowed_stores is not None else None,
             "simulated": principal.simulated,
+            "auth_mode": resolved_mode,
+            "permissions": sorted(permissions_for_role(principal.role)),
+            "org_hierarchy": org_assignment_summary(principal),
         }
+        if resolved_mode == "demo":
+            resp["available_demo_principals"] = sorted(DEMO_PRINCIPALS.keys())
+        return resp
 
     @app.get("/api/products")
-    def products() -> list[dict[str, Any]]:
-        return repo.products(engine())
+    def products(principal: Principal = Depends(active_principal_dep)) -> list[dict[str, Any]]:
+        items = repo.products(engine())
+        return filter_by_category(items, principal, lambda p: p.get("category"))
 
     @app.get("/api/recommendations")
-    def recommendations(status: Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED"] | None = None
-                        ) -> list[dict[str, Any]]:
-        return repo.list_recommendations(engine(), status)
+    def recommendations(
+        status: Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED"] | None = None,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> list[dict[str, Any]]:
+        items = repo.list_recommendations(engine(), status)
+        return filter_by_category(
+            items,
+            principal,
+            lambda r: (r.get("scope") or {}).get("category") if isinstance(r.get("scope"), dict) else None,
+        )
 
     @app.get("/api/recommendations/{rec_id}")
-    def recommendation(rec_id: UUID) -> dict[str, Any]:
+    def recommendation(
+        rec_id: UUID,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
         try:
-            return repo.get_recommendation(engine(), rec_id)
+            detail = repo.get_recommendation(engine(), rec_id)
         except repo.NotFound as exc:
             raise HTTPException(404, "recommendation not found") from exc
+        cat = (detail.get("scope") or {}).get("category") if isinstance(detail.get("scope"), dict) else None
+        assert_category_readable(principal, cat, "recommendation")
+        return detail
 
     @app.get("/api/conflicts")
-    def conflicts(status: Literal["OPEN", "RESOLVED"] | None = None) -> list[dict[str, Any]]:
-        return repo.list_conflicts(engine(), status)
+    def conflicts(
+        status: Literal["OPEN", "RESOLVED"] | None = None,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> list[dict[str, Any]]:
+        items = repo.list_conflicts(engine(), status)
+        if principal.allowed_categories is None:
+            return items
+        sku_cats = load_sku_categories(engine())
+        return filter_by_category(items, principal, lambda c: sku_cats.get(str(c.get("sku") or "")))
 
     def _decide(rec_id: UUID, body: DecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
         # Reject forbidden roles upfront before acquiring DB locks
@@ -158,8 +242,17 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         return _decide(rec_id, body, "REJECTED", principal)
 
     @app.get("/api/audit")
-    def audit_log(limit: int = Query(100, ge=1, le=1000), subject: str | None = None) -> dict[str, Any]:
-        return repo.audit_log(engine(), limit, subject)
+    def audit_log(
+        limit: int = Query(100, ge=1, le=1000),
+        subject: str | None = None,
+        principal: Principal = Depends(active_principal_dep),
+    ) -> dict[str, Any]:
+        res = repo.audit_log(engine(), limit, subject)
+        if principal.allowed_categories is None:
+            return res
+        sku_cats = load_sku_categories(engine())
+        filtered = [e for e in res["items"] if audit_entry_visible(e, principal, sku_cats)]
+        return {**res, "items": filtered, "scoped": True}
 
     # -----------------------------------------------------------------------
     # Phase 2C-8 read-only forecasting, risk & replenishment APIs (ESTIMATE)
@@ -192,12 +285,15 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         origin_date: date | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = forecast_store.list_forecasts(
             engine(), sku=sku, store_id=store_id, world_version=world_version,
             origin_date=origin_date, limit=limit, offset=offset,
         )
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/forecast-models")
@@ -215,12 +311,15 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         risk_classification: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = forecast_store.list_inventory_risks(
             engine(), sku=sku, location_id=location_id,
             risk_classification=risk_classification, limit=limit, offset=offset,
         )
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/replenishment-estimates")
@@ -229,21 +328,27 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         location_id: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = forecast_store.list_replenishment_estimates(
             engine(), sku=sku, location_id=location_id, limit=limit, offset=offset,
         )
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/forecasts/{forecast_id}")
     def forecast_detail(
         forecast_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = forecast_store.get_forecast(engine(), forecast_id)
         if row is None:
             raise HTTPException(404, "forecast not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "forecast")
         return {**row, "data_classification": "ESTIMATE"}
 
     @app.get("/api/forecast-performance")
@@ -267,21 +372,27 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     @app.get("/api/inventory-risks/{risk_id}")
     def inventory_risk_detail(
         risk_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = forecast_store.get_inventory_risk(engine(), risk_id)
         if row is None:
             raise HTTPException(404, "inventory risk assessment not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "inventory risk assessment")
         return {**row, "data_classification": "ESTIMATE"}
 
     @app.get("/api/replenishment-estimates/{estimate_id}")
     def replenishment_estimate_detail(
         estimate_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = forecast_store.get_replenishment_estimate(engine(), estimate_id)
         if row is None:
             raise HTTPException(404, "replenishment estimate not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "replenishment estimate")
         return {**row, "data_classification": "ESTIMATE"}
 
     # -----------------------------------------------------------------------
@@ -302,21 +413,27 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         sku: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = inventory_recommendation_store.list_recommendations(
             engine(), status=status, sku=sku, limit=limit, offset=offset
         )
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/inventory/recommendations/{rec_id}")
     def inventory_recommendation_detail(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = inventory_recommendation_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "inventory recommendation not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "inventory recommendation")
         return {**row, "data_classification": "ESTIMATE"}
 
     def _inv_decide(rec_id: UUID, body: InventoryDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
@@ -351,9 +468,24 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
 
     @app.get("/api/inventory/summary")
     def inventory_summary(
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return inventory_recommendation_store.summary(engine())
+        if principal.allowed_categories is None:
+            return inventory_recommendation_store.summary(engine())
+        sku_cats = load_sku_categories(engine())
+        items = filter_by_category(
+            inventory_recommendation_store.list_recommendations(engine(), limit=1000, offset=0),
+            principal,
+            lambda r: sku_cats.get(str(r.get("sku") or "")),
+        )
+        return {
+            "by_status": summarize_by_key(items, "status"),
+            "by_action_type": summarize_by_key(items, "action_type"),
+            "active_committed_units": 0,
+            "execution_status": "DISABLED_NO_STOCK_MOVED",
+            "data_classification": "ESTIMATE",
+            "scoped": True,
+        }
 
     @app.post("/api/inventory/recommendations/{rec_id}/reject")
     def inventory_reject(
@@ -368,9 +500,48 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     # -----------------------------------------------------------------------
     @app.get("/api/commercial/summary")
     def commercial_summary(
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return commercial_decision_store.summary(engine())
+        eng = engine()
+        if principal.allowed_categories is None:
+            return commercial_decision_store.summary(eng)
+        items = filter_by_category(
+            commercial_decision_store.list_recommendations(eng, limit=1000, offset=0),
+            principal,
+            lambda r: r.get("category"),
+        )
+        with eng.connect() as conn:
+            esc_map = commercial_decision_store.get_escalation_states(conn, items) if items else {}
+            has_table = commercial_decision_store.has_team_escalation_table(conn)
+        open_esc = sum(
+            1 for r in items if esc_map.get(str(r["recommendation_id"]), {}).get("team_escalation_state") == "OPEN_TEAM_REVIEW"
+        )
+        legacy_rec = sum(
+            1
+            for r in items
+            if r.get("status") == "PENDING"
+            and esc_map.get(str(r["recommendation_id"]), {}).get("team_escalation_state") == "LEGACY_ESCALATION_REQUIRES_RECONCILIATION"
+        )
+        awaiting_mgr = sum(
+            1
+            for r in items
+            if r.get("status") == "PENDING"
+            and not r.get("escalation_required")
+            and esc_map.get(str(r["recommendation_id"]), {}).get("team_escalation_state") != "OPEN_TEAM_REVIEW"
+        )
+        return {
+            "by_status": summarize_by_key(items, "status"),
+            "by_action": summarize_by_key(items, "selected_action"),
+            "total_recommendations": len(items),
+            "pending_escalations": open_esc,
+            "awaiting_director": open_esc,
+            "awaiting_manager": awaiting_mgr,
+            "legacy_escalations_needing_reconciliation": legacy_rec,
+            "team_review_schema_available": has_table,
+            "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+            "data_classification": "ESTIMATE",
+            "scoped": True,
+        }
 
     @app.get("/api/commercial/agent-runs")
     def commercial_agent_runs(
@@ -388,26 +559,39 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         category: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
+        if category and not category_in_scope(principal, category):
+            return {"items": [], "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
+        eng = engine()
         items = commercial_decision_store.list_recommendations(
-            engine(), status=status, sku=sku, category=category, limit=limit, offset=offset
+            eng, status=status, sku=sku, category=category, limit=limit, offset=offset
         )
+        items = filter_by_category(items, principal, lambda r: r.get("category"))
+        if items:
+            with eng.connect() as conn:
+                esc_map = commercial_decision_store.get_escalation_states(conn, items)
+            items = [{**r, **esc_map.get(str(r["recommendation_id"]), {})} for r in items]
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/commercial/recommendations/{rec_id}")
     def commercial_recommendation_detail(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         from engines.commercial_provenance import normalize_agent_contributions_from_row
 
-        row = commercial_decision_store.get_recommendation(engine(), rec_id)
+        eng = engine()
+        row = commercial_decision_store.get_recommendation(eng, rec_id)
         if row is None:
             raise HTTPException(404, "commercial recommendation not found")
+        assert_category_readable(principal, row.get("category"), "commercial recommendation")
+        with eng.connect() as conn:
+            esc_state = commercial_decision_store.get_escalation_states(conn, [row]).get(str(row["recommendation_id"]), {})
         provenance = normalize_agent_contributions_from_row(row)
         return {
             **row,
+            **esc_state,
             "provenance_schema_version": provenance["snapshot_schema_version"],
             "agent_contributions": provenance["agent_contributions"],
             "data_classification": "ESTIMATE",
@@ -416,23 +600,25 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     @app.get("/api/commercial/recommendations/{rec_id}/alternatives")
     def commercial_recommendation_alternatives(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = commercial_decision_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commercial recommendation not found")
+        assert_category_readable(principal, row.get("category"), "commercial recommendation")
         return {"recommendation_id": str(rec_id), "alternatives": row["alternatives"], "data_classification": "ESTIMATE"}
 
     @app.get("/api/commercial/recommendations/{rec_id}/evidence")
     def commercial_recommendation_evidence(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         from engines.commercial_provenance import normalize_agent_contributions_from_row
 
         row = commercial_decision_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commercial recommendation not found")
+        assert_category_readable(principal, row.get("category"), "commercial recommendation")
         provenance = normalize_agent_contributions_from_row(row)
         return {
             "recommendation_id": str(rec_id),
@@ -456,11 +642,12 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     @app.get("/api/commercial/recommendations/{rec_id}/sensitivity")
     def commercial_recommendation_sensitivity(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = commercial_decision_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commercial recommendation not found")
+        assert_category_readable(principal, row.get("category"), "commercial recommendation")
         return {
             "recommendation_id": str(rec_id),
             "assumption_sensitive": row["assumption_sensitive"],
@@ -475,9 +662,10 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     def commercial_escalations(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         items = commercial_decision_store.list_escalations(engine(), limit=limit, offset=offset)
+        items = filter_by_category(items, principal, lambda r: r.get("category"))
         return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     def _comm_decide(rec_id: UUID, body: CommercialDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
@@ -532,9 +720,26 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     # -----------------------------------------------------------------------
     @app.get("/api/commodity/summary")
     def commodity_summary(
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return commodity_recommendation_store.summary(engine())
+        if principal.allowed_categories is None:
+            return commodity_recommendation_store.summary(engine())
+        sku_cats = load_sku_categories(engine())
+        items = filter_by_category(
+            commodity_recommendation_store.list_recommendations(engine(), limit=1000, offset=0),
+            principal,
+            lambda r: sku_cats.get(str(r.get("sku") or "")),
+        )
+        return {
+            "by_status": summarize_by_key(items, "status"),
+            "by_action": summarize_by_key(items, "recommended_action"),
+            "pending_escalations": sum(
+                1 for r in items if r.get("status") == "PENDING" and r.get("escalation_required")
+            ),
+            "execution_status": "DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED",
+            "data_classification": "ESTIMATE",
+            "scoped": True,
+        }
 
     @app.get("/api/commodity/instruments")
     def commodity_instruments(
@@ -566,12 +771,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         commodity_id: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return {
-            "items": commodity_store.list_exposures(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset),
-            "limit": limit, "offset": offset, "data_classification": "ASSUMPTION",
-        }
+        items = commodity_store.list_exposures(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset)
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ASSUMPTION"}
 
     @app.get("/api/commodity/forecasts")
     def commodity_forecasts(
@@ -591,12 +797,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         commodity_id: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return {
-            "items": commodity_store.list_cost_estimates(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset),
-            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
-        }
+        items = commodity_store.list_cost_estimates(engine(), sku=sku, commodity_id=commodity_id, limit=limit, offset=offset)
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/commodity/agent-runs")
     def commodity_agent_runs(
@@ -617,34 +824,41 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
         evidence_quality: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return {
-            "items": commodity_recommendation_store.list_recommendations(
-                engine(), status=status, sku=sku, commodity_id=commodity_id,
-                evidence_quality=evidence_quality, limit=limit, offset=offset,
-            ),
-            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
-        }
+        items = commodity_recommendation_store.list_recommendations(
+            engine(), status=status, sku=sku, commodity_id=commodity_id,
+            evidence_quality=evidence_quality, limit=limit, offset=offset,
+        )
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     @app.get("/api/commodity/recommendations/{rec_id}")
     def commodity_recommendation_detail(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commodity recommendation not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "commodity recommendation")
         return {**row, "data_classification": "ESTIMATE"}
 
     @app.get("/api/commodity/recommendations/{rec_id}/evidence")
     def commodity_recommendation_evidence(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commodity recommendation not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "commodity recommendation")
         return {
             "recommendation_id": str(rec_id),
             "commodity_id": row["commodity_id"],
@@ -664,11 +878,14 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     @app.get("/api/commodity/recommendations/{rec_id}/sensitivity")
     def commodity_recommendation_sensitivity(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commodity recommendation not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "commodity recommendation")
         return {
             "recommendation_id": str(rec_id),
             "assumption_sensitive": row["assumption_sensitive"],
@@ -681,11 +898,14 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     @app.get("/api/commodity/recommendations/{rec_id}/alternatives")
     def commodity_recommendation_alternatives(
         rec_id: UUID,
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
         row = commodity_recommendation_store.get_recommendation(engine(), rec_id)
         if row is None:
             raise HTTPException(404, "commodity recommendation not found")
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            assert_category_readable(principal, sku_cats.get(str(row.get("sku") or "")), "commodity recommendation")
         return {
             "recommendation_id": str(rec_id),
             "alternative_actions": row["alternative_actions"],
@@ -696,12 +916,13 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
     def commodity_escalations(
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
-        _principal: Principal = Depends(active_principal_dep),
+        principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        return {
-            "items": commodity_recommendation_store.list_escalations(engine(), limit=limit, offset=offset),
-            "limit": limit, "offset": offset, "data_classification": "ESTIMATE",
-        }
+        items = commodity_recommendation_store.list_escalations(engine(), limit=limit, offset=offset)
+        if principal.allowed_categories is not None:
+            sku_cats = load_sku_categories(engine())
+            items = filter_by_category(items, principal, lambda r: sku_cats.get(str(r.get("sku") or "")))
+        return {"items": items, "limit": limit, "offset": offset, "data_classification": "ESTIMATE"}
 
     def _commodity_decide(rec_id: UUID, body: CommodityDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
         if principal.role not in {"pricing_manager", "category_director"}:
@@ -745,6 +966,8 @@ def create_app(db_url: str | None = None, *, auth_mode: str | None = None) -> Fa
 
     from api.promotion_routes import register_promotion_routes
     register_promotion_routes(app, engine, active_principal_dep)
+
+    register_collaboration_routes(app, engine, active_principal_dep)
 
     return app
 

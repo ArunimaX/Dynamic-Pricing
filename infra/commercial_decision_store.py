@@ -235,8 +235,85 @@ def persist_recommendation(
     return "CREATED", rec.recommendation_id
 
 
+def has_team_escalation_table(conn: Connection) -> bool:
+    """Return True only if migration 024 (`collaboration.team_escalation`) is applied."""
+    return bool(conn.execute(text("SELECT to_regclass('collaboration.team_escalation') IS NOT NULL")).scalar())
+
+
+def get_open_team_escalation_id(conn: Connection, recommendation_id: UUID) -> str | None:
+    if not has_team_escalation_table(conn):
+        return None
+    eid = conn.execute(
+        text(
+            "SELECT escalation_id FROM collaboration.team_escalation "
+            "WHERE recommendation_id = :rid AND status = 'OPEN' LIMIT 1"
+        ),
+        {"rid": recommendation_id},
+    ).scalar()
+    return str(eid) if eid is not None else None
+
+
+def get_escalation_states(conn: Connection, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Compute authoritative escalation reconciliation state for each recommendation row.
+
+    NEVER fabricates a submitting manager, escalation reason, or timestamp.
+    """
+    if not rows:
+        return {}
+    has_table = has_team_escalation_table(conn)
+    by_rec: dict[str, list[dict[str, Any]]] = {}
+    if has_table:
+        rec_ids = [UUID(str(r["recommendation_id"])) for r in rows]
+        esc_rows = conn.execute(
+            text(
+                """
+                SELECT escalation_id, recommendation_id, status, submitting_manager_id,
+                       escalation_reason, created_at, resolved_at, resolved_by, resolution_reason
+                FROM collaboration.team_escalation
+                WHERE recommendation_id = ANY(:rids)
+                ORDER BY (status = 'OPEN') DESC, created_at DESC
+                """
+            ),
+            {"rids": rec_ids},
+        ).mappings().all()
+        for er in esc_rows:
+            rid_str = str(er["recommendation_id"])
+            by_rec.setdefault(rid_str, []).append({
+                "escalation_id": str(er["escalation_id"]),
+                "status": str(er["status"]),
+                "submitting_manager_id": er["submitting_manager_id"],
+                "escalation_reason": er["escalation_reason"],
+                "created_at": er["created_at"].isoformat() if er["created_at"] else None,
+                "resolved_at": er["resolved_at"].isoformat() if er["resolved_at"] else None,
+                "resolved_by": er["resolved_by"],
+                "resolution_reason": er["resolution_reason"],
+            })
+
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        rid_str = str(r["recommendation_id"])
+        escs = by_rec.get(rid_str, [])
+        open_esc = next((e for e in escs if e["status"] == "OPEN"), None)
+        completed_esc = next((e for e in escs if e["status"] in ("APPROVED", "REJECTED")), None)
+        if open_esc is not None:
+            state = "OPEN_TEAM_REVIEW"
+        elif completed_esc is not None:
+            state = "COMPLETED_TEAM_REVIEW"
+        elif bool(r.get("escalation_required")):
+            state = "LEGACY_ESCALATION_REQUIRES_RECONCILIATION"
+        else:
+            state = "NONE"
+        out[rid_str] = {
+            "team_escalation_state": state,
+            "open_team_escalation": open_esc,
+            "completed_team_escalation": completed_esc,
+            "team_review_schema_available": has_table,
+        }
+    return out
+
+
 def decide_recommendation(
-    engine: Engine,
+    engine: Engine | None,
     *,
     recommendation_id: UUID,
     outcome: str,
@@ -246,10 +323,63 @@ def decide_recommendation(
     reason: str,
     shown_checksum: str,
     acknowledge_unvalidated_assumptions: bool = False,
+    conn: Connection | None = None,
+    allow_open_escalation: bool = False,
 ) -> dict[str, Any]:
     if outcome not in ("APPROVED", "REJECTED"):
         raise ValueError(f"invalid outcome: {outcome}")
-    with engine.begin() as conn:
+    if conn is not None:
+        return _decide_recommendation_in_tx(
+            conn,
+            recommendation_id=recommendation_id,
+            outcome=outcome,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            authorize_category=authorize_category,
+            reason=reason,
+            shown_checksum=shown_checksum,
+            acknowledge_unvalidated_assumptions=acknowledge_unvalidated_assumptions,
+            allow_open_escalation=allow_open_escalation,
+        )
+    if engine is None:
+        raise ValueError("either engine or conn must be provided")
+    with engine.begin() as tx_conn:
+        return _decide_recommendation_in_tx(
+            tx_conn,
+            recommendation_id=recommendation_id,
+            outcome=outcome,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            authorize_category=authorize_category,
+            reason=reason,
+            shown_checksum=shown_checksum,
+            acknowledge_unvalidated_assumptions=acknowledge_unvalidated_assumptions,
+            allow_open_escalation=allow_open_escalation,
+        )
+
+
+def _decide_recommendation_in_tx(
+    conn: Connection,
+    *,
+    recommendation_id: UUID,
+    outcome: str,
+    actor_id: str,
+    actor_role: str,
+    authorize_category: Callable[[str | None], None] | None = None,
+    reason: str,
+    shown_checksum: str,
+    acknowledge_unvalidated_assumptions: bool = False,
+    allow_open_escalation: bool = False,
+) -> dict[str, Any]:
+    with conn.begin_nested():
+        if not allow_open_escalation:
+            open_eid = get_open_team_escalation_id(conn, recommendation_id)
+            if open_eid is not None:
+                raise CommercialRecConflict(
+                    f"recommendation has an open Team Review escalation ({open_eid}); decide exclusively through /api/team-review/{open_eid}/approve or /reject",
+                    reason_codes=["USE_TEAM_REVIEW_ENDPOINT"],
+                    requires_regeneration=False,
+                )
         # Acquire the writer lock before the recommendation row, matching generation order.
         if outcome == "APPROVED":
             sku = conn.execute(text(
@@ -272,6 +402,8 @@ def decide_recommendation(
                 SELECT category FROM core.product
                 WHERE sku = :sku AND world_version = :wv FOR SHARE
             """), {"sku": row["sku"], "wv": row["world_version"]}).scalar_one_or_none()
+            if category is None and row["world_version"] == "manual-intake":
+                category = row["category"]
             authorize_category(category)
         if row["status"] != "PENDING":
             raise CommercialRecConflict(
@@ -647,14 +779,80 @@ def list_escalations(engine: Engine, *, limit: int = 100, offset: int = 0) -> li
 
 
 def summary(engine: Engine) -> dict[str, Any]:
+    """Compute exact, non-double-counted commercial summary counters.
+
+    Authoritative escalation rule (Phase 7C-3):
+    - `pending_escalations` / `awaiting_director` count ONLY persisted OPEN rows in
+      `collaboration.team_escalation` (never `escalation_required=true` alone).
+    - `legacy_escalations_needing_reconciliation` counts PENDING rows with
+      `escalation_required=true` and NO persisted `collaboration.team_escalation` row.
+    """
     with engine.connect() as conn:
-        by_status = {r[0]: int(r[1]) for r in conn.execute(text("SELECT status, COUNT(*) FROM commercial.recommendation GROUP BY status")).all()}
-        by_action = {r[0]: int(r[1]) for r in conn.execute(text("SELECT selected_action, COUNT(*) FROM commercial.recommendation GROUP BY selected_action")).all()}
-        escalations = int(conn.execute(text("SELECT COUNT(*) FROM commercial.recommendation WHERE escalation_required = true AND status = 'PENDING'")).scalar_one())
+        by_status = {
+            r[0]: int(r[1])
+            for r in conn.execute(text("SELECT status, COUNT(*) FROM commercial.recommendation GROUP BY status")).all()
+        }
+        by_action = {
+            r[0]: int(r[1])
+            for r in conn.execute(text("SELECT selected_action, COUNT(*) FROM commercial.recommendation GROUP BY selected_action")).all()
+        }
+        total_recs = sum(by_status.values())
+        has_table = has_team_escalation_table(conn)
+        if has_table:
+            open_escalations = int(
+                conn.execute(text("SELECT COUNT(*) FROM collaboration.team_escalation WHERE status = 'OPEN'")).scalar_one()
+            )
+            legacy_reconcile = int(
+                conn.execute(
+                    text(
+                        """
+                        SELECT COUNT(*) FROM commercial.recommendation r
+                        WHERE r.status = 'PENDING'
+                          AND r.escalation_required = true
+                          AND NOT EXISTS (
+                              SELECT 1 FROM collaboration.team_escalation e
+                              WHERE e.recommendation_id = r.recommendation_id
+                          )
+                        """
+                    )
+                ).scalar_one()
+            )
+            awaiting_manager = int(
+                conn.execute(
+                    text(
+                        """
+                        SELECT COUNT(*) FROM commercial.recommendation r
+                        WHERE r.status = 'PENDING'
+                          AND r.escalation_required = false
+                          AND NOT EXISTS (
+                              SELECT 1 FROM collaboration.team_escalation e
+                              WHERE e.recommendation_id = r.recommendation_id AND e.status = 'OPEN'
+                          )
+                        """
+                    )
+                ).scalar_one()
+            )
+        else:
+            open_escalations = 0
+            legacy_reconcile = int(
+                conn.execute(
+                    text("SELECT COUNT(*) FROM commercial.recommendation WHERE status = 'PENDING' AND escalation_required = true")
+                ).scalar_one()
+            )
+            awaiting_manager = int(
+                conn.execute(
+                    text("SELECT COUNT(*) FROM commercial.recommendation WHERE status = 'PENDING' AND escalation_required = false")
+                ).scalar_one()
+            )
     return {
         "by_status": by_status,
         "by_action": by_action,
-        "pending_escalations": escalations,
+        "total_recommendations": total_recs,
+        "pending_escalations": open_escalations,
+        "awaiting_director": open_escalations,
+        "awaiting_manager": awaiting_manager,
+        "legacy_escalations_needing_reconciliation": legacy_reconcile,
+        "team_review_schema_available": has_table,
         "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
         "data_classification": "ESTIMATE",
     }

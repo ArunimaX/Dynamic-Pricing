@@ -1,17 +1,33 @@
+import {
+  isSameBackendTarget,
+  type BackendAuthBootstrap,
+  type FrontendAuthMode,
+} from "./auth/authConfig";
+
 // The ONLY place the UI talks to the backend. Types mirror api/repo.py responses.
 // Money and ratios arrive as strings (exact decimals from PostgreSQL); we only format them.
 
 export type Status = "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED";
 export type ImpactKind = "ESTIMATE" | "SIMULATED_ACTUAL" | "HISTORICAL_ACTUAL";
 
+export interface OrgHierarchyInfo {
+  approval_authority_level: "NONE" | "MANAGER" | "DIRECTOR" | string;
+  managed_categories: string[];
+  responsible_manager_by_category: Record<string, string>;
+  authorizing_director_by_category: Record<string, string>;
+}
+
 export interface PrincipalInfo {
   actor_id: string;
   role: string;
   allowed_categories: string[] | null;
+  allowed_stores?: string[] | null;
   simulated: boolean;
-  /** Optional authoritative backend fields (not yet returned by /api/me). */
+  /** Optional authoritative backend fields returned by /api/me (Phase 7B-1/7B-3/8A-0). */
   auth_mode?: string;
   available_demo_principals?: string[];
+  permissions?: string[];
+  org_hierarchy?: OrgHierarchyInfo;
 }
 
 export interface GapHistoryPoint {
@@ -582,7 +598,12 @@ export interface InventoryRecommendation {
 export interface CommercialSummary {
   by_status: Record<string, number>;
   by_action: Record<string, number>;
+  total_recommendations?: number;
   pending_escalations: number;
+  awaiting_manager?: number;
+  awaiting_director?: number;
+  legacy_escalations_needing_reconciliation?: number;
+  team_review_schema_available?: boolean;
   execution_status: "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED" | string;
   data_classification: DataClassification;
 }
@@ -745,6 +766,19 @@ export interface CommercialRecommendation {
   evidence_snapshot: Record<string, unknown>;
   provenance_schema_version?: string;
   agent_contributions?: AgentContribution[];
+  team_escalation_state?:
+    | "NONE"
+    | "OPEN_TEAM_REVIEW"
+    | "COMPLETED_TEAM_REVIEW"
+    | "LEGACY_ESCALATION_REQUIRES_RECONCILIATION";
+  open_team_escalation?: {
+    escalation_id: string;
+    status: string;
+    submitting_manager_id?: string | null;
+    escalation_reason?: string | null;
+    created_at?: string | null;
+  } | null;
+  team_review_schema_available?: boolean;
   idempotency_key: string;
   expires_at: string;
   created_at: string;
@@ -1138,8 +1172,32 @@ function buildAgentDecisionBody(payload: AgentDecisionPayload): {
 }
 
 interface CallOptions {
-  /** Attach X-UC4-Demo-Principal header when configured. Never auto-switches on 403. */
+  /** Attach backend auth header (demo principal OR Bearer token, never both). */
   principal?: boolean;
+}
+
+export interface ApiAuthRuntime {
+  mode: FrontendAuthMode;
+  apiBaseUrl: string;
+  getAccessToken?: (forceRefresh?: boolean) => Promise<string | null>;
+  onAuthRequired?: () => void;
+}
+
+let apiAuthRuntime: ApiAuthRuntime = {
+  mode: "demo",
+  apiBaseUrl: "",
+};
+
+export function configureApiAuth(config: ApiAuthRuntime): void {
+  apiAuthRuntime = { ...config };
+}
+
+export function resetApiAuth(): void {
+  apiAuthRuntime = { mode: "demo", apiBaseUrl: "" };
+}
+
+export function getApiAuthMode(): FrontendAuthMode {
+  return apiAuthRuntime.mode;
 }
 
 function parseErrorDetail(detail: unknown): {
@@ -1174,21 +1232,45 @@ function parseErrorDetail(detail: unknown): {
   return { message: String(detail ?? ""), reasonCodes: [], requiresRegeneration: false, validationErrors: [] };
 }
 
-async function call<T>(path: string, init?: RequestInit, options?: CallOptions): Promise<T> {
+async function call<T>(
+  path: string,
+  init?: RequestInit,
+  options?: CallOptions,
+  hasRetriedAuth = false,
+): Promise<T> {
+  const targetUrl =
+    apiAuthRuntime.apiBaseUrl && path.startsWith("/") && !path.startsWith("//")
+      ? `${apiAuthRuntime.apiBaseUrl}${path}`
+      : path;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (options?.principal && currentDemoPrincipal) {
-    headers[DEMO_PRINCIPAL_HEADER] = currentDemoPrincipal;
+  const sameBackend = isSameBackendTarget(targetUrl, apiAuthRuntime.apiBaseUrl);
+
+  if (options?.principal && sameBackend) {
+    if (apiAuthRuntime.mode === "oidc") {
+      // OIDC mode: NEVER attach X-UC4-Demo-Principal. Attach Bearer token ONLY.
+      const token = await apiAuthRuntime.getAccessToken?.(hasRetriedAuth);
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } else if (apiAuthRuntime.mode === "demo" && currentDemoPrincipal) {
+      headers[DEMO_PRINCIPAL_HEADER] = currentDemoPrincipal;
+    }
   }
   if (init?.headers) {
     Object.assign(headers, init.headers);
   }
+  // Double-guard: guarantee demo header can never coexist with OIDC mode.
+  if (apiAuthRuntime.mode === "oidc") {
+    delete headers[DEMO_PRINCIPAL_HEADER];
+  }
+
   const controller = !init?.signal ? new AbortController() : null;
   const timeoutId = controller ? setTimeout(() => controller.abort(), 15_000) : null;
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(targetUrl, {
       ...init,
       headers,
       signal: init?.signal ?? controller?.signal,
@@ -1201,7 +1283,26 @@ async function call<T>(path: string, init?: RequestInit, options?: CallOptions):
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId);
   }
+
+  // OIDC HTTP 401: attempt AT MOST ONE silent token renewal & retry. Never logout on 403.
+  if (
+    res.status === 401 &&
+    options?.principal &&
+    apiAuthRuntime.mode === "oidc" &&
+    !hasRetriedAuth &&
+    apiAuthRuntime.getAccessToken
+  ) {
+    const renewed = await apiAuthRuntime.getAccessToken(true);
+    if (renewed) {
+      return call<T>(path, init, options, true);
+    }
+    apiAuthRuntime.onAuthRequired?.();
+  }
+
   if (!res.ok) {
+    if (res.status === 401 && options?.principal && apiAuthRuntime.mode === "oidc") {
+      apiAuthRuntime.onAuthRequired?.();
+    }
     let detail = res.statusText;
     let reasonCodes: string[] = [];
     let requiresRegeneration = false;
@@ -1218,6 +1319,9 @@ async function call<T>(path: string, init?: RequestInit, options?: CallOptions):
     } catch { /* not JSON */ }
     throw new ApiError(res.status, detail, reasonCodes, requiresRegeneration, validationErrors, "http");
   }
+  if (res.status === 204 || res.status === 205) {
+    return undefined as T;
+  }
   try {
     return (await res.json()) as T;
   } catch {
@@ -1225,16 +1329,129 @@ async function call<T>(path: string, init?: RequestInit, options?: CallOptions):
   }
 }
 
+export type SubmissionType =
+  | "COMPETITOR_PRICE_OBSERVATION"
+  | "CUSTOMER_FEEDBACK"
+  | "PROMOTION_PERFORMANCE"
+  | "INVENTORY_ISSUE"
+  | "COMMODITY_PRICE_CHANGE"
+  | "SUPPLIER_CONCERN"
+  | "PRICING_OPPORTUNITY"
+  | "OTHER";
+
+export type SubmissionPriority = "LOW" | "NORMAL" | "HIGH" | "URGENT";
+
+export type SubmissionStatus =
+  | "DRAFT"
+  | "SUBMITTED"
+  | "UNDER_REVIEW"
+  | "INFORMATION_REQUESTED"
+  | "ACCEPTED"
+  | "DECLINED"
+  | "CONVERTED_TO_RECOMMENDATION"
+  | "CLOSED";
+
+export interface SubmissionComment {
+  comment_id: string;
+  submission_id: string;
+  author_id: string;
+  author_role: string;
+  comment_kind: string;
+  body: string;
+  created_at: string;
+}
+
+export interface SubmissionTransition {
+  transition_id: string;
+  submission_id: string;
+  from_status: string | null;
+  to_status: string;
+  actor_id: string;
+  actor_role: string;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface EmployeeSubmission {
+  submission_id: string;
+  author_id: string;
+  author_role: string;
+  title: string;
+  description: string;
+  submission_type: SubmissionType;
+  sku: string | null;
+  category: string;
+  store_id: string | null;
+  priority: SubmissionPriority;
+  reason_for_attention: string;
+  evidence_refs: string[];
+  status: SubmissionStatus;
+  assigned_manager_id: string | null;
+  expected_manager_id?: string | null;
+  authorizing_director_id?: string | null;
+  linked_recommendation_id: string | null;
+  decision_reason: string | null;
+  version: number;
+  created_at: string;
+  submitted_at: string | null;
+  updated_at: string;
+  comments?: SubmissionComment[];
+  transitions?: SubmissionTransition[];
+}
+
+export interface TeamEscalation {
+  escalation_id: string;
+  recommendation_id: string;
+  source_submission_id: string | null;
+  submitting_manager_id: string;
+  submitting_manager_role: string;
+  category: string;
+  shown_checksum: string;
+  escalation_reason: string;
+  status: "OPEN" | "APPROVED" | "REJECTED";
+  resolved_by: string | null;
+  resolved_role: string | null;
+  resolution_reason: string | null;
+  created_at: string;
+  resolved_at: string | null;
+  sku?: string;
+  selected_action?: string;
+  recommendation_status?: string;
+  content_checksum?: string;
+  escalation_required?: boolean;
+  assumption_sensitive?: boolean;
+  financial_status?: string;
+  explanation?: string;
+  source_submission?: Partial<EmployeeSubmission> | null;
+}
+
+export interface WorkflowNotification {
+  notification_id: string;
+  recipient_role: string | null;
+  recipient_actor_id: string | null;
+  category: string | null;
+  event_type: string;
+  target_type: string;
+  target_id: string;
+  title: string;
+  detail: string;
+  created_at: string;
+  read_at: string | null;
+}
+
 export const api = {
-  // ---- Core & Competitive (9 endpoints) ----
+  // ---- Public bootstrap & health ----
   health: () => call<Health>("/api/health"),
+  authConfig: () => call<BackendAuthBootstrap>("/api/auth/config"),
+  // ---- Core & Competitive (9 endpoints) ----
   me: () => call<PrincipalInfo>("/api/me", undefined, { principal: true }),
-  products: () => call<Product[]>("/api/products"),
+  products: () => call<Product[]>("/api/products", undefined, { principal: true }),
   recommendations: (status?: Status) =>
-    call<RecSummary[]>(`/api/recommendations${buildQuery({ status })}`),
-  recommendation: (id: string) => call<RecDetail>(`/api/recommendations/${enc(id)}`),
+    call<RecSummary[]>(`/api/recommendations${buildQuery({ status })}`, undefined, { principal: true }),
+  recommendation: (id: string) =>
+    call<RecDetail>(`/api/recommendations/${enc(id)}`, undefined, { principal: true }),
   conflicts: (status?: "OPEN" | "RESOLVED") =>
-    call<RevisionConflict[]>(`/api/conflicts${buildQuery({ status })}`),
+    call<RevisionConflict[]>(`/api/conflicts${buildQuery({ status })}`, undefined, { principal: true }),
   decide: (
     id: string,
     outcome: "approve" | "reject",
@@ -1257,6 +1474,8 @@ export const api = {
   audit: (limit = 200, subject?: string) =>
     call<{ chain: { valid: boolean; rows: number; broken_at_seq: number | null }; items: AuditItem[] }>(
       `/api/audit${buildQuery({ limit, subject })}`,
+      undefined,
+      { principal: true },
     ),
 
   // ---- Commercial Decision Agent (10 endpoints) ----
@@ -1315,7 +1534,125 @@ export const api = {
         },
         { principal: true },
       ),
+    escalate: (id: string, payload: { shown_checksum: string; reason: string; source_submission_id?: string | null }) =>
+      call<TeamEscalation>(
+        `/api/commercial/recommendations/${enc(id)}/escalate`,
+        { method: "POST", body: JSON.stringify(payload) },
+        { principal: true },
+      ),
   },
+
+  // ---- Phase 7B-3 Employee Submissions, Review Queue & Team Review ----
+  submissions: {
+    createDraft: (payload: {
+      title: string;
+      description: string;
+      submission_type: SubmissionType;
+      category: string;
+      sku?: string | null;
+      store_id?: string | null;
+      priority?: SubmissionPriority;
+      reason_for_attention?: string;
+      evidence_refs?: string[];
+    }) =>
+      call<EmployeeSubmission>(
+        "/api/submissions/drafts",
+        { method: "POST", body: JSON.stringify(payload) },
+        { principal: true },
+      ),
+    updateDraft: (id: string, payload: Record<string, unknown>) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}`,
+        { method: "PATCH", body: JSON.stringify(payload) },
+        { principal: true },
+      ),
+    deleteDraft: (id: string) =>
+      call<void>(`/api/submissions/${enc(id)}`, { method: "DELETE" }, { principal: true }),
+    submit: (id: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/submit`,
+        { method: "POST", body: JSON.stringify(expected_version ? { expected_version } : {}) },
+        { principal: true },
+      ),
+    mine: (filters?: { status?: string; limit?: number; offset?: number }) =>
+      call<{ items: EmployeeSubmission[]; limit: number; offset: number; total: number }>(
+        `/api/submissions/mine${buildQuery(filters)}`,
+        undefined,
+        { principal: true },
+      ),
+    listTeam: (filters?: { status?: string; category?: string; limit?: number; offset?: number }) =>
+      call<{ items: EmployeeSubmission[]; limit: number; offset: number; total: number }>(
+        `/api/submissions${buildQuery(filters)}`,
+        undefined,
+        { principal: true },
+      ),
+    get: (id: string) =>
+      call<EmployeeSubmission>(`/api/submissions/${enc(id)}`, undefined, { principal: true }),
+    respond: (id: string, reason: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/respond`,
+        { method: "POST", body: JSON.stringify({ reason, expected_version }) },
+        { principal: true },
+      ),
+    review: (id: string, reason?: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/review`,
+        { method: "POST", body: JSON.stringify({ reason, expected_version }) },
+        { principal: true },
+      ),
+    requestInfo: (id: string, reason: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/request-info`,
+        { method: "POST", body: JSON.stringify({ reason, expected_version }) },
+        { principal: true },
+      ),
+    accept: (id: string, reason?: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/accept`,
+        { method: "POST", body: JSON.stringify({ reason, expected_version }) },
+        { principal: true },
+      ),
+    decline: (id: string, reason: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/decline`,
+        { method: "POST", body: JSON.stringify({ reason, expected_version }) },
+        { principal: true },
+      ),
+    convert: (id: string, reason?: string, expected_version?: number) =>
+      call<EmployeeSubmission>(
+        `/api/submissions/${enc(id)}/convert`,
+        { method: "POST", body: JSON.stringify({ reason, expected_version }) },
+        { principal: true },
+      ),
+  },
+
+  teamReview: {
+    list: (filters?: { status?: string; limit?: number; offset?: number }) =>
+      call<{ items: TeamEscalation[]; limit: number; offset: number; total: number }>(
+        `/api/team-review${buildQuery(filters)}`,
+        undefined,
+        { principal: true },
+      ),
+    get: (id: string) =>
+      call<TeamEscalation>(`/api/team-review/${enc(id)}`, undefined, { principal: true }),
+    decide: (
+      id: string,
+      outcome: "approve" | "reject",
+      payload: { shown_checksum: string; reason: string; acknowledge_unvalidated_assumptions?: boolean },
+    ) =>
+      call<CommercialDecisionReceipt & { escalation_id: string; escalation_status: string }>(
+        `/api/team-review/${enc(id)}/${outcome}`,
+        { method: "POST", body: JSON.stringify(payload) },
+        { principal: true },
+      ),
+  },
+
+  workflowNotifications: (limit = 50) =>
+    call<{ items: WorkflowNotification[]; limit: number }>(
+      `/api/workflow-notifications${buildQuery({ limit })}`,
+      undefined,
+      { principal: true },
+    ),
 
   // ---- Commodity Intelligence Agent (15 endpoints) ----
   commodity: {

@@ -6,6 +6,9 @@ import todoIcon from "../assets/todo-icon.svg";
 
 export type WorkspaceSection =
   | "decisions"
+  | "submissions"
+  | "review_queue"
+  | "team_review"
   | "history"
   | "notifications"
   | "todo"
@@ -17,10 +20,29 @@ interface NavItem {
   label: string;
   href: string;
   icon?: string;
+  anyPermission?: string[];
 }
 
 const NAV_ITEMS: NavItem[] = [
   { id: "decisions", label: "Decisions", href: "#/decisions", icon: decisionsIcon },
+  {
+    id: "submissions",
+    label: "My Submissions",
+    href: "#/submissions",
+    anyPermission: ["view_own_submissions"],
+  },
+  {
+    id: "review_queue",
+    label: "Review Queue",
+    href: "#/review-queue",
+    anyPermission: ["view_team_submissions"],
+  },
+  {
+    id: "team_review",
+    label: "Team Review",
+    href: "#/team-review",
+    anyPermission: ["review_escalated", "escalate_recommendation"],
+  },
   { id: "history", label: "History", href: "#/history", icon: historyIcon },
   { id: "notifications", label: "Notifications", href: "#/notifications", icon: notificationsIcon },
   { id: "todo", label: "To do list", href: "#/todo", icon: todoIcon },
@@ -32,6 +54,7 @@ export interface WorkspaceSidebarProps {
   active: WorkspaceSection;
   pendingCount?: number | null;
   pendingTitle?: string;
+  permissions?: string[];
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -40,9 +63,16 @@ export function WorkspaceSidebar({
   active,
   pendingCount,
   pendingTitle,
+  permissions,
   mobileOpen,
   onCloseMobile,
 }: WorkspaceSidebarProps) {
+  const permSet = new Set(permissions ?? []);
+  const visibleItems = NAV_ITEMS.filter((item) => {
+    if (!item.anyPermission) return true;
+    if (!permissions || permissions.length === 0) return false;
+    return item.anyPermission.some((perm) => permSet.has(perm));
+  });
   const navContent = (
     <aside
       aria-label="Workspace navigation"
@@ -63,7 +93,7 @@ export function WorkspaceSidebar({
       </div>
 
       <nav className="flex flex-col gap-[4px]">
-        {NAV_ITEMS.map((item) => {
+        {visibleItems.map((item) => {
           const isActive = active === item.id;
           return (
             <a

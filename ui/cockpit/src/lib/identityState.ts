@@ -25,10 +25,18 @@ export interface ValidatedPrincipal {
   actor_id: string;
   role: string;
   allowed_categories: string[] | null;
+  allowed_stores?: string[] | null;
   simulated: boolean;
   /** Optional future authoritative backend fields; never assumed when absent. */
   auth_mode?: string;
   available_demo_principals?: string[];
+  permissions?: string[];
+  org_hierarchy?: {
+    approval_authority_level: string;
+    managed_categories: string[];
+    responsible_manager_by_category: Record<string, string>;
+    authorizing_director_by_category: Record<string, string>;
+  };
 }
 
 export interface ParsedPrincipalResult {
@@ -162,6 +170,36 @@ export function parsePrincipalResponse(raw: unknown): ParsedPrincipalResult {
   }
   if (demoGate.allowed) {
     principal.available_demo_principals = demoGate.principals;
+  }
+  if (isValidStringArray(raw.permissions)) {
+    principal.permissions = Array.from(new Set(raw.permissions.map((p) => p.trim())));
+  }
+  if (raw.allowed_stores === null || isValidStringArray(raw.allowed_stores)) {
+    principal.allowed_stores =
+      raw.allowed_stores === null
+        ? null
+        : (raw.allowed_stores as string[]).map((s) => s.trim());
+  }
+  if (isPlainObject(raw.org_hierarchy)) {
+    const oh = raw.org_hierarchy;
+    const toStrRecord = (v: unknown): Record<string, string> => {
+      if (!isPlainObject(v)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, val] of Object.entries(v)) {
+        if (isNonEmptyString(val)) out[k] = val.trim();
+      }
+      return out;
+    };
+    principal.org_hierarchy = {
+      approval_authority_level: isNonEmptyString(oh.approval_authority_level)
+        ? oh.approval_authority_level.trim()
+        : "NONE",
+      managed_categories: isValidStringArray(oh.managed_categories)
+        ? oh.managed_categories.map((c) => c.trim())
+        : [],
+      responsible_manager_by_category: toStrRecord(oh.responsible_manager_by_category),
+      authorizing_director_by_category: toStrRecord(oh.authorizing_director_by_category),
+    };
   }
 
   return {

@@ -1,0 +1,310 @@
+"""Phase 7C automated security, category-level read authorization, error contract,
+security headers, rate-limiting, and infrastructure hardening tests.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
+
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+
+from api.main import create_app, get_principal
+from infra.auth import Principal
+from infra.scoping import audit_entry_visible
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+PUBLIC_ENDPOINTS = {
+    ("GET", "/api/health"),
+    ("GET", "/api/auth/config"),
+}
+
+
+def _route_table(app) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if not path.startswith("/api/"):
+            continue
+        for method in getattr(route, "methods", set()):
+            if method in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                out.append((method, path))
+    return sorted(set(out))
+
+
+def _sample_path(path: str) -> str:
+    return (
+        path.replace("{rec_id}", str(uuid4()))
+        .replace("{run_id}", str(uuid4()))
+        .replace("{forecast_id}", str(uuid4()))
+        .replace("{risk_id}", str(uuid4()))
+        .replace("{estimate_id}", str(uuid4()))
+        .replace("{plan_id}", str(uuid4()))
+        .replace("{submission_id}", str(uuid4()))
+        .replace("{escalation_id}", str(uuid4()))
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Every protected API route fails closed in deny mode
+# ---------------------------------------------------------------------------
+
+def test_all_protected_endpoints_reject_unauthenticated_in_deny_mode(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    try:
+        app = create_app(app_env="testing", auth_mode="deny")
+        routes = _route_table(app)
+        assert len(routes) >= 75, f"Unexpectedly few API routes: {len(routes)}"
+        with TestClient(app) as client:
+            for method, raw_path in routes:
+                if (method, raw_path) in PUBLIC_ENDPOINTS:
+                    continue
+                url = _sample_path(raw_path)
+                resp = client.request(method, url, json={} if method in {"POST", "PATCH"} else None)
+                assert resp.status_code == 403, f"{method} {raw_path} returned {resp.status_code} (expected 403)"
+                body = resp.json()
+                assert "detail" in body and isinstance(body["detail"], dict)
+                assert "message" in body["detail"] and "reason_codes" in body["detail"]
+    finally:
+        settings_mod.get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 2. Security headers & Cache-Control
+# ---------------------------------------------------------------------------
+
+def test_security_headers_present_on_api_and_docs(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    try:
+        app = create_app(app_env="testing", auth_mode="demo")
+        with TestClient(app) as client:
+            r = client.get("/api/auth/config")
+            assert r.status_code == 200
+            assert r.headers["x-content-type-options"] == "nosniff"
+            assert r.headers["x-frame-options"] == "DENY"
+            assert r.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+            assert "default-src 'none'" in r.headers["content-security-policy"]
+            assert r.headers["cache-control"] == "no-store"
+
+            docs = client.get("/docs")
+            assert docs.status_code == 200
+            assert "default-src 'self'" in docs.headers["content-security-policy"]
+    finally:
+        settings_mod.get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 3. Rate limiting (HTTP 429) & proxy-header spoofing protection
+# ---------------------------------------------------------------------------
+
+def test_rate_limiting_returns_429_and_ignores_untrusted_forwarded_for(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("RATE_LIMIT_WINDOW_SECONDS", "60")
+    monkeypatch.setenv("RATE_LIMIT_AUTH_PER_WINDOW", "3")
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "false")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    try:
+        app = create_app(app_env="testing", auth_mode="demo")
+        with TestClient(app) as client:
+            for i in range(3):
+                r = client.get("/api/auth/config", headers={"X-Forwarded-For": f"10.0.0.{i}"})
+                assert r.status_code == 200
+            blocked = client.get("/api/auth/config", headers={"X-Forwarded-For": "10.0.0.99"})
+            assert blocked.status_code == 429
+            assert "retry-after" in blocked.headers
+            body = blocked.json()
+            assert body["detail"]["reason_codes"] == ["RATE_LIMIT_EXCEEDED"]
+    finally:
+        settings_mod.get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 4. Standardized error envelope & no traceback leakage
+# ---------------------------------------------------------------------------
+
+def test_standardized_error_envelope_422_and_500_no_leak(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    try:
+        app = create_app(app_env="testing", auth_mode="demo")
+
+        @app.get("/api/_test_boom")
+        def _boom():
+            raise RuntimeError("SECRET_DB_PASSWORD_LEAK SELECT * FROM users")
+
+        with TestClient(app, raise_server_exceptions=False) as client:
+            # 422 validation failure
+            r422 = client.get("/api/audit?limit=0")
+            assert r422.status_code == 422
+            d422 = r422.json()["detail"]
+            assert d422["reason_codes"] == ["VALIDATION_ERROR"]
+            assert d422["requires_regeneration"] is False
+
+            # 500 internal error never leaks exception message, SQL, or secrets
+            r500 = client.get("/api/_test_boom")
+            assert r500.status_code == 500
+            raw = r500.text
+            assert "SECRET_DB_PASSWORD_LEAK" not in raw
+            assert "SELECT *" not in raw
+            assert r500.json()["detail"]["reason_codes"] == ["INTERNAL_ERROR"]
+    finally:
+        settings_mod.get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 5. Category-level read authorization & BOLA/IDOR (404 on out-of-scope detail)
+# ---------------------------------------------------------------------------
+
+def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.setenv("AUTH_MODE", "demo")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    try:
+        app = create_app()
+        oils_dir = Principal(
+            actor_id="simulated:oils.director",
+            role="category_director",
+            allowed_categories=frozenset({"cooking_oils"}),
+            simulated=True,
+        )
+        app.dependency_overrides[get_principal] = lambda: oils_dir
+
+        snacks_id = uuid4()
+        oils_id = uuid4()
+        fake_comm = [
+            {"recommendation_id": str(oils_id), "sku": "OIL-1", "category": "cooking_oils", "status": "PENDING", "selected_action": "HOLD_CURRENT_PRICE", "escalation_required": False},
+            {"recommendation_id": str(snacks_id), "sku": "SNK-1", "category": "snacks", "status": "PENDING", "selected_action": "HOLD_CURRENT_PRICE", "escalation_required": True},
+        ]
+        sku_cats = {"OIL-1": "cooking_oils", "SNK-1": "snacks"}
+
+        with (
+            patch("api.main.get_engine", return_value=MagicMock()),
+            patch("api.main.commercial_decision_store.get_escalation_states", return_value={}),
+            patch("api.main.commercial_decision_store.has_team_escalation_table", return_value=True),
+            patch("api.main.load_sku_categories", return_value=sku_cats),
+            patch("api.main.repo.products", return_value=[
+                {"sku": "OIL-1", "category": "cooking_oils"},
+                {"sku": "SNK-1", "category": "snacks"},
+            ]),
+            patch("api.main.repo.list_recommendations", return_value=[
+                {"id": str(oils_id), "scope": {"sku": "OIL-1", "category": "cooking_oils"}},
+                {"id": str(snacks_id), "scope": {"sku": "SNK-1", "category": "snacks"}},
+            ]),
+            patch("api.main.repo.get_recommendation", return_value={
+                "id": str(snacks_id), "scope": {"sku": "SNK-1", "category": "snacks"},
+            }),
+            patch("api.main.repo.list_conflicts", return_value=[
+                {"id": "c1", "sku": "OIL-1"},
+                {"id": "c2", "sku": "SNK-1"},
+            ]),
+            patch("api.main.commercial_decision_store.list_recommendations", return_value=fake_comm),
+            patch("api.main.commercial_decision_store.get_recommendation", return_value=fake_comm[1]),
+            patch("api.main.commercial_decision_store.list_escalations", return_value=fake_comm),
+            patch("api.main.inventory_recommendation_store.list_recommendations", return_value=[
+                {"recommendation_id": str(oils_id), "sku": "OIL-1", "status": "PENDING", "action_type": "TRANSFER"},
+                {"recommendation_id": str(snacks_id), "sku": "SNK-1", "status": "PENDING", "action_type": "TRANSFER"},
+            ]),
+            patch("api.main.inventory_recommendation_store.get_recommendation", return_value={
+                "recommendation_id": str(snacks_id), "sku": "SNK-1",
+            }),
+            patch("api.main.commodity_recommendation_store.list_recommendations", return_value=[
+                {"recommendation_id": str(oils_id), "sku": "OIL-1", "status": "PENDING", "recommended_action": "HOLD", "escalation_required": False},
+                {"recommendation_id": str(snacks_id), "sku": "SNK-1", "status": "PENDING", "recommended_action": "HOLD", "escalation_required": True},
+            ]),
+            patch("api.main.commodity_recommendation_store.get_recommendation", return_value={
+                "recommendation_id": str(snacks_id), "sku": "SNK-1",
+            }),
+        ):
+            with TestClient(app) as client:
+                # Products filtered
+                assert [p["sku"] for p in client.get("/api/products").json()] == ["OIL-1"]
+                # Competitive list filtered; out-of-scope detail returns 404
+                assert [r["id"] for r in client.get("/api/recommendations").json()] == [str(oils_id)]
+                assert client.get(f"/api/recommendations/{snacks_id}").status_code == 404
+                # Conflicts filtered
+                assert [c["id"] for c in client.get("/api/conflicts").json()] == ["c1"]
+                # Commercial list, category bypass filter, summary, and detail endpoints
+                assert [r["sku"] for r in client.get("/api/commercial/recommendations").json()["items"]] == ["OIL-1"]
+                assert client.get("/api/commercial/recommendations?category=snacks").json()["items"] == []
+                comm_sum = client.get("/api/commercial/summary").json()
+                assert comm_sum["by_status"] == {"PENDING": 1}
+                assert comm_sum["pending_escalations"] == 0
+                assert client.get(f"/api/commercial/recommendations/{snacks_id}").status_code == 404
+                assert client.get(f"/api/commercial/recommendations/{snacks_id}/alternatives").status_code == 404
+                assert client.get(f"/api/commercial/recommendations/{snacks_id}/evidence").status_code == 404
+                assert client.get(f"/api/commercial/recommendations/{snacks_id}/sensitivity").status_code == 404
+                assert [r["sku"] for r in client.get("/api/commercial/escalations").json()["items"]] == ["OIL-1"]
+                # Inventory summary & detail scoped
+                inv_sum = client.get("/api/inventory/summary").json()
+                assert inv_sum["by_status"] == {"PENDING": 1}
+                assert client.get(f"/api/inventory/recommendations/{snacks_id}").status_code == 404
+                # Commodity summary & detail scoped
+                cmd_sum = client.get("/api/commodity/summary").json()
+                assert cmd_sum["by_status"] == {"PENDING": 1}
+                assert cmd_sum["pending_escalations"] == 0
+                assert client.get(f"/api/commodity/recommendations/{snacks_id}").status_code == 404
+                assert client.get(f"/api/commodity/recommendations/{snacks_id}/evidence").status_code == 404
+                assert client.get(f"/api/commodity/recommendations/{snacks_id}/sensitivity").status_code == 404
+                assert client.get(f"/api/commodity/recommendations/{snacks_id}/alternatives").status_code == 404
+    finally:
+        settings_mod.get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 6. Audit entry scoping & private draft protection
+# ---------------------------------------------------------------------------
+
+def test_audit_entry_visibility_enforces_category_and_draft_ownership():
+    oils_mgr = Principal("simulated:oils", "pricing_manager", frozenset({"cooking_oils"}), True)
+    sku_cats = {"OIL-1": "cooking_oils", "SNK-1": "snacks"}
+    assert audit_entry_visible({"action": "X", "payload": {"category": "cooking_oils"}}, oils_mgr, sku_cats) is True
+    assert audit_entry_visible({"action": "X", "payload": {"category": "snacks"}}, oils_mgr, sku_cats) is False
+    assert audit_entry_visible({"action": "X", "payload": {"sku": "OIL-1"}}, oils_mgr, sku_cats) is True
+    assert audit_entry_visible({"action": "X", "payload": {"sku": "SNK-1"}}, oils_mgr, sku_cats) is False
+    assert audit_entry_visible({"action": "X", "payload": {}}, oils_mgr, sku_cats) is False
+    # Private drafts hidden from other actors even inside same category
+    assert audit_entry_visible(
+        {"action": "SUBMISSION_DRAFT_CREATED", "actor": "simulated:other", "payload": {"category": "cooking_oils"}},
+        oils_mgr,
+        sku_cats,
+    ) is False
+    assert audit_entry_visible(
+        {"action": "SUBMISSION_DRAFT_CREATED", "actor": "simulated:oils", "payload": {"category": "cooking_oils"}},
+        oils_mgr,
+        sku_cats,
+    ) is True
+
+
+# ---------------------------------------------------------------------------
+# 7. Infrastructure hardening & five-agent boundary check
+# ---------------------------------------------------------------------------
+
+def test_docker_compose_binds_postgres_to_loopback_only():
+    compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert '"127.0.0.1:${POSTGRES_PORT:-5433}:5432"' in compose_text
+
+
+def test_no_sixth_customer_intent_agent_routes_introduced(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "testing")
+    from infra import settings as settings_mod
+    settings_mod.get_settings.cache_clear()
+    try:
+        app = create_app(app_env="testing", auth_mode="demo")
+        paths = [p for _, p in _route_table(app)]
+        for forbidden in ("customer-intent", "customer_intent", "loyalty", "personalization", "teams"):
+            assert not any(forbidden in p.lower() for p in paths), f"Unexpected route containing {forbidden!r}"
+    finally:
+        settings_mod.get_settings.cache_clear()

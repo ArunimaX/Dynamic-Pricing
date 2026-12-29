@@ -6,6 +6,9 @@ export interface WorkspaceHeaderProps {
   sectionLabel: string;
   principal?: PrincipalInfo | null;
   identityState?: IdentityState;
+  authMode?: "demo" | "deny" | "oidc" | null;
+  accountLabel?: string | null;
+  onSignOut?: () => void;
   onRetryIdentity?: () => void;
   onSwitchDemoPrincipal?: (nextPrincipal: string) => void;
   liveError: boolean;
@@ -19,6 +22,9 @@ export function WorkspaceHeader({
   sectionLabel,
   principal,
   identityState,
+  authMode,
+  accountLabel,
+  onSignOut,
   onRetryIdentity,
   onSwitchDemoPrincipal,
   liveError,
@@ -35,8 +41,11 @@ export function WorkspaceHeader({
 
   const activePrincipal = identityState?.principal ?? principal ?? null;
   const idStatus = identityState?.status ?? (activePrincipal ? "ready" : "loading");
+  const isOidc = authMode === "oidc";
+  // NEVER show demo identity controls outside explicit demo mode!
   const canShowDemoSelector = Boolean(
-    identityState?.demoSwitchingAllowed &&
+    !isOidc &&
+      identityState?.demoSwitchingAllowed &&
       identityState.availableDemoPrincipals.length > 0 &&
       onSwitchDemoPrincipal,
   );
@@ -100,9 +109,19 @@ export function WorkspaceHeader({
             }
           >
             {activePrincipal.simulated ? "Simulated demo · " : ""}
-            {activePrincipal.actor_id}
+            {isOidc && accountLabel ? accountLabel : activePrincipal.actor_id}
             <span className="ml-[6px] text-[#68748a]">({activePrincipal.role})</span>
           </span>
+        )}
+
+        {isOidc && onSignOut && (
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="cursor-pointer rounded-[8px] border border-solid border-[#e2e7f0] bg-white px-[10px] py-[4px] text-[12px] font-semibold leading-[18px] text-[#4c5568] hover:bg-[#f7f9fc]"
+          >
+            Sign out
+          </button>
         )}
 
         {canShowDemoSelector && identityState && onSwitchDemoPrincipal && (
