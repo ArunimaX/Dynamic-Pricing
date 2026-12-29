@@ -156,7 +156,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/phase51-out"
           python -m scripts.verify_migration_upgrades --admin-url "$BASE_DB_URL" --output-dir "$RUNNER_TEMP/phase51-out"
       - name: Verify concurrency serialization matrix
-        run: python -m scripts.verify_concurrency_matrix --db-url "$BASE_DB_URL" --output-dir "$RUNNER_TEMP/phase51-out" --repetitions 1
+        run: |
+          python -m db.migrate
+          python -m scripts.verify_concurrency_matrix --db-url "$BASE_DB_URL" --output-dir "$RUNNER_TEMP/phase51-out" --repetitions 1
       - name: Connected five-agent acceptance and 80 CLI negative controls
         run: |
           python -m scripts.run_phase51_final_connected \
