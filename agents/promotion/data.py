@@ -25,6 +25,7 @@ from contracts.promotion import (
     PromotionHistoricalRecord,
     PromotionMechanic,
 )
+from infra.planning_evidence import _resolve_location_stock_and_holds
 
 
 def _business_cutoff_utc(d: date) -> datetime:
@@ -49,6 +50,12 @@ class PromotionEvidenceBundle:
     competitive_ref_id: str | None
     evidence_ids: tuple[str, ...]
     missing_reasons: tuple[str, ...] = ()
+    available_stock_units: int | None = None
+    expected_locations: tuple[str, ...] = ()
+    observed_locations: tuple[str, ...] = ()
+    missing_locations: tuple[str, ...] = ()
+    stock_complete: bool = False
+    stock_sources: tuple[str, ...] = ()
 
 
 def load_promotion_evidence(
@@ -200,6 +207,63 @@ def load_promotion_evidence(
         if str(opt or "").upper() in ("MATCH", "BEAT"):
             pm_active = True
 
+    # Resolve authoritative stock via shared ledger-then-snapshot hierarchy (R01/D02).
+    # For ALL-store scope, NEVER treat partial store coverage as complete national inventory.
+    available_stock_units: int | None = None
+    expected_locs: list[str] = []
+    observed_locs: list[str] = []
+    missing_locs: list[str] = []
+    stock_srcs: list[str] = []
+    stock_complete = False
+
+    if store_scope.upper() == "ALL":
+        expected_locs = [
+            str(r[0])
+            for r in conn.execute(
+                text("SELECT store_id FROM core.store WHERE world_version = :wv ORDER BY store_id"),
+                {"wv": world_version},
+            ).all()
+        ]
+        if not expected_locs:
+            missing.append("NO_STORES_FOUND")
+    else:
+        store_exists = conn.execute(
+            text("SELECT 1 FROM core.store WHERE store_id = :sid AND world_version = :wv LIMIT 1"),
+            {"sid": store_scope, "wv": world_version},
+        ).scalar()
+        if store_exists is None:
+            missing.append("LOCATION_NOT_FOUND")
+            missing_locs.append(store_scope)
+        else:
+            expected_locs = [store_scope]
+
+    total_usable = 0
+    for sid in expected_locs:
+        phys, resv, comm_out, src_lbl = _resolve_location_stock_and_holds(
+            conn,
+            sku=sku,
+            location_id=sid,
+            world_version=world_version,
+            scenario_id=scenario_id,
+            origin_date=business_date,
+        )
+        if phys is not None:
+            observed_locs.append(sid)
+            if src_lbl:
+                stock_srcs.append(f"{sid}:{src_lbl}")
+            total_usable += max(0, phys - resv - comm_out)
+        else:
+            missing_locs.append(sid)
+
+    if expected_locs and len(missing_locs) == 0:
+        stock_complete = True
+        available_stock_units = total_usable
+        ev_ids.append(f"inventory.usable_atp:{world_version}:{sku}:{store_scope}:{business_date.isoformat()}")
+    elif expected_locs and observed_locs:
+        missing.append("INCOMPLETE_STOCK_COVERAGE")
+    elif expected_locs and not observed_locs:
+        missing.append("INVENTORY_EVIDENCE_MISSING")
+
     return PromotionEvidenceBundle(
         found=True,
         sku=sku,
@@ -217,4 +281,10 @@ def load_promotion_evidence(
         competitive_ref_id=comp_ref_id,
         evidence_ids=tuple(ev_ids),
         missing_reasons=tuple(missing),
+        available_stock_units=available_stock_units,
+        expected_locations=tuple(expected_locs),
+        observed_locations=tuple(observed_locs),
+        missing_locations=tuple(missing_locs),
+        stock_complete=stock_complete,
+        stock_sources=tuple(stock_srcs),
     )

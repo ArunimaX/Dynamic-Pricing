@@ -1502,4 +1502,130 @@ export const api = {
         { principal: true },
       ),
   },
+
+  // ---- Promotion Optimization (Phase 5-FINAL, P14 principal-scoped) ----
+  promotion: {
+    summary: (filters?: { world_version?: string; scenario_id?: string; category?: string }) =>
+      call<{
+        counts_by_status: Record<string, number>;
+        pending_escalations: number;
+        impact_classification: string;
+        execution_status: string;
+      }>(`/api/promotion/summary${buildQuery(filters)}`, undefined, { principal: true }),
+    recommendations: (filters?: {
+      status?: string;
+      category?: string;
+      sku?: string;
+      world_version?: string;
+      scenario_id?: string;
+      limit?: number;
+      offset?: number;
+    }) =>
+      call<{ items: PromotionRecommendationRow[]; total: number; limit: number; offset: number }>(
+        `/api/promotion/recommendations${buildQuery(filters)}`,
+        undefined,
+        { principal: true },
+      ),
+    detail: (id: string) =>
+      call<PromotionRecommendationRow>(`/api/promotion/recommendations/${enc(id)}`, undefined, { principal: true }),
+    sensitivity: (id: string) =>
+      call<{
+        recommendation_id: string;
+        currency?: string;
+        scenarios: {
+          scenario: string;
+          expected_demand_units: number;
+          fulfilled_units: number;
+          verified_funding_applied: string;
+          net_contribution: string;
+          delta_vs_baseline: string;
+        }[];
+        impact_classification: string;
+        execution_status: string;
+      }>(`/api/promotion/recommendations/${enc(id)}/sensitivity`, undefined, { principal: true }),
+    draftPlans: (filters?: { category?: string; world_version?: string; scenario_id?: string; currency?: string; cycle_id?: string }) =>
+      call<{
+        draft_items: Record<string, unknown>[];
+        total_reserved_budget: string | null;
+        mixed_currencies?: boolean;
+        impact_classification: string;
+        execution_status: string;
+      }>(`/api/promotion/draft-plans${buildQuery(filters)}`, undefined, { principal: true }),
+    portfolios: (filters?: { category?: string; cycle_id?: string; limit?: number; offset?: number }) =>
+      call<{ items: PromotionPortfolioRow[]; limit: number; offset: number }>(
+        `/api/promotion/portfolios${buildQuery(filters)}`,
+        undefined,
+        { principal: true },
+      ),
+    portfolioDetail: (planId: string) =>
+      call<PromotionPortfolioRow & { lines: Record<string, unknown>[] }>(
+        `/api/promotion/portfolios/${enc(planId)}`,
+        undefined,
+        { principal: true },
+      ),
+    decide: (id: string, decision: "APPROVED" | "REJECTED", body: {
+      decision: "APPROVED" | "REJECTED";
+      reason: string;
+      shown_checksum: string;
+      acknowledged_estimate: boolean;
+      acknowledged_risks: boolean;
+    }) =>
+      call<{ decision_id: string; recommendation_id: string; decision: string; status: string; execution_status: string }>(
+        `/api/promotion/recommendations/${enc(id)}/${decision === "APPROVED" ? "approve" : "reject"}`,
+        { method: "POST", body: JSON.stringify(body) },
+        { principal: true },
+      ),
+  },
 };
+
+export interface PromotionRecommendationRow {
+  recommendation_id: string;
+  campaign_ref: string;
+  campaign_revision: number;
+  category: string;
+  sku: string;
+  store_scope: string;
+  business_date: string;
+  window_start: string;
+  window_end: string;
+  action: string;
+  recommended_discount_pct: string;
+  recommended_promo_price: string;
+  regular_price: string;
+  currency: string;
+  net_contribution: string;
+  delta_vs_baseline: string;
+  conservative_delta: string;
+  upside_delta: string;
+  break_even_units: number | null;
+  available_stock_units: number;
+  fulfilled_units: number;
+  unmet_demand_units: number;
+  funding_applied: string;
+  incremental_fixed_cost: string;
+  requires_escalation: boolean;
+  reason_codes: string[];
+  explanation: string;
+  policy_version: string;
+  content_checksum: string;
+  cycle_id?: string | null;
+  status: string;
+  execution_status: string;
+  impact_classification: string;
+}
+
+export interface PromotionPortfolioRow {
+  plan_id: string;
+  cycle_id: string | null;
+  category: string;
+  currency: string;
+  solver_used: string;
+  is_optimal_proven: boolean;
+  budget_limit: string;
+  budget_used: string;
+  total_delta_vs_baseline: string;
+  selected_count: number;
+  evaluated_count: number;
+  status: string;
+  execution_status: string;
+}

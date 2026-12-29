@@ -363,6 +363,7 @@ class PromotionCampaignPlanRequestedPayload(_Strict):
     currency: str = "GBP"
     generate_grid: bool = False
     grid_demand_by_discount: dict[str, int] | None = None
+    fixture_mode: bool = False
 
 
 class PromotionRecommendationCreatedPayload(_Strict):

@@ -1,0 +1,196 @@
+{
+  "contract_id": "UC4-PHASE-5.1-R3CR2-BUSINESS-CONTRACT",
+  "version": "3.0.0",
+  "supersedes": "UC4-PHASE-5.1-R3CR1-BUSINESS-CONTRACT@2.0.1",
+  "prior_v201_sha256": "B348EBF12E6E6EEEECAECBD1DE84184568C5BC07B15B352E8818644C0226CF77",
+  "frozen_at_utc": "2026-12-29T12:55:48.663859+00:00",
+  "price_point_rule": "engines/competitive.py:368-371 price_point_at_or_below(9.00) = floor((9.00+0.01)/0.10)*0.10 - 0.01 = 8.99",
+  "amendments_from_v201": [
+    {
+      "case": "A",
+      "field": "match_contrib",
+      "before": "540.00",
+      "after": "538.20",
+      "reason": "(8.99-6.00)*180 under documented 9p-ending rule"
+    },
+    {
+      "case": "A",
+      "field": "match_net_low",
+      "before": "172.60",
+      "after": "170.80",
+      "reason": "538.20-392.00 + 0.30*82"
+    },
+    {
+      "case": "B",
+      "field": "b1_match_contrib",
+      "before": "285.00",
+      "after": "284.05",
+      "reason": "(8.99-6.00)*95"
+    },
+    {
+      "case": "B",
+      "field": "b1_match_net_low",
+      "before": "-95.00",
+      "after": "-95.95",
+      "reason": "284.05-380.00"
+    },
+    {
+      "case": "F",
+      "field": "match_tx_net_low",
+      "before": "76.60",
+      "after": "75.32",
+      "reason": "((8.99-6.08)*128 - 305.76) + 15.00 - 6.40"
+    },
+    {
+      "case": "F",
+      "field": "match_tx_net_high",
+      "before": "80.60",
+      "after": "79.32",
+      "reason": "((8.99-6.08)*128 - 305.76) + 15.00 - 2.40"
+    },
+    {
+      "case": "H",
+      "field": "expected_financials",
+      "before": "omitted",
+      "after": "historical_v1_net=430.00, revised_v2_net=242.50, revised_v2_cost=7.2500",
+      "reason": "Exhaustive contract enforcement across all cases"
+    }
+  ],
+  "cases": {
+    "A": {
+      "expected_agents": [
+        "competitive",
+        "inventory",
+        "commercial"
+      ],
+      "expected_final_action": "MATCH_COMPETITOR",
+      "expected_financials": {
+        "competitive_match_price": "8.99",
+        "hold_fulfilled": 98,
+        "hold_contrib": "392.00",
+        "match_fulfilled": 180,
+        "match_contrib": "538.20",
+        "match_net_low": "170.80"
+      }
+    },
+    "B": {
+      "expected_agents": [
+        "competitive",
+        "inventory",
+        "commercial"
+      ],
+      "expected_final_action": "HOLD_CURRENT_PRICE",
+      "expected_financials": {
+        "b1_hold_fulfilled": 95,
+        "b1_hold_contrib": "380.00",
+        "b1_match_fulfilled": 95,
+        "b1_match_contrib": "284.05",
+        "b1_match_net_low": "-95.95",
+        "b2_base_winner": "MATCH_COMPETITOR",
+        "b2_resv_winner": "HOLD_CURRENT_PRICE",
+        "b2_resv_usable_atp": 95
+      }
+    },
+    "C": {
+      "expected_agents": [
+        "commodity",
+        "competitive",
+        "commercial"
+      ],
+      "expected_final_action": "HOLD_CURRENT_PRICE",
+      "expected_financials": {
+        "old_gbp_kg": "2.0000",
+        "new_gbp_kg": "2.7200",
+        "projected_unit_cost": "8.3040",
+        "hold_contrib": "166.21",
+        "match_admissible": false
+      }
+    },
+    "D": {
+      "expected_agents": [
+        "promotion",
+        "competitive",
+        "commercial"
+      ],
+      "expected_final_action": "ESCALATE_REVIEW",
+      "expected_commercial_action": "PROMOTE",
+      "expected_financials": {
+        "fulfilled_units": 150,
+        "funding_applied": "30.00",
+        "baseline_contribution": "319.60",
+        "net_contribution": "459.25",
+        "delta_vs_baseline": "139.65",
+        "break_even_units": 107,
+        "budget_exposure": "170.00"
+      }
+    },
+    "E": {
+      "expected_agents": [
+        "promotion",
+        "competitive"
+      ],
+      "expected_final_action_funded": "ESCALATE_REVIEW",
+      "expected_final_action_unfunded": "RETAIN_BASELINE",
+      "expected_financials": {
+        "funded_net": "349.25",
+        "funded_delta": "29.65",
+        "funded_funding": "30.00",
+        "unfunded_net": "319.25",
+        "unfunded_delta": "-0.35",
+        "unfunded_funding": "0.00"
+      }
+    },
+    "F": {
+      "expected_agents": [
+        "competitive",
+        "inventory",
+        "commodity",
+        "promotion",
+        "commercial"
+      ],
+      "expected_final_action": "HOLD_WITH_TRANSFER",
+      "expected_promo_veto": "VETO_POLICY",
+      "expected_financials": {
+        "competitive_match_price": "8.99",
+        "projected_unit_cost": "6.0800",
+        "hold_contrib": "305.76",
+        "hold_tx_fulfilled": 98,
+        "hold_tx_net_low": "78.00",
+        "hold_tx_net_high": "82.00",
+        "match_tx_net_low": "75.32",
+        "match_tx_net_high": "79.32"
+      }
+    },
+    "G": {
+      "expected_agents": [
+        "commodity",
+        "promotion",
+        "commercial"
+      ],
+      "subcases": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G06",
+        "G07",
+        "G08",
+        "G09"
+      ]
+    },
+    "H": {
+      "expected_agents": [
+        "competitive",
+        "promotion",
+        "commercial"
+      ],
+      "expected_financials": {
+        "historical_v1_net": "430.00",
+        "revised_v2_net": "242.50",
+        "revised_v2_cost": "7.2500"
+      }
+    }
+  },
+  "contract_sha256": "4191D3BDD209850B2113D2652F135F3ED9D70EC250C1882E4F78AF7921040521"
+}

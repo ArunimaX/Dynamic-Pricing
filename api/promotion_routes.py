@@ -19,9 +19,10 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import text
 
 from contracts.promotion import FundingTerms, PromotionDecisionRequest
+from contracts import api_responses as dto
 from engines.promotion import evaluate_promotion_economics
 from infra import promotion_portfolio, promotion_store
-from infra.auth import Principal, authorize_decision
+from infra.auth import ALLOWED_DECISION_ROLES, Principal, authorize_decision
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -71,7 +72,7 @@ def register_promotion_routes(
     engine_fn: Callable[[], Any],
     principal_dep: Callable[..., Principal],
 ) -> None:
-    @app.get("/api/promotion/summary")
+    @app.get("/api/promotion/summary", response_model=dto.PromotionSummaryResponse)
     def promo_summary(
         world_version: str | None = None,
         scenario_id: str | None = None,
@@ -108,7 +109,7 @@ def register_promotion_routes(
                 "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
             }
 
-    @app.get("/api/promotion/runs")
+    @app.get("/api/promotion/runs", response_model=dto.PromotionRunListResponse)
     def promo_runs(
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
@@ -136,7 +137,7 @@ def register_promotion_routes(
                 ).mappings().all()
             return {"items": [_row_to_dict(r) for r in rows], "limit": limit, "offset": offset}
 
-    @app.get("/api/promotion/historical")
+    @app.get("/api/promotion/historical", response_model=dto.PromotionHistoricalListResponse)
     def promo_historical(
         sku: str | None = None,
         limit: int = Query(50, ge=1, le=200),
@@ -178,7 +179,7 @@ def register_promotion_routes(
                 ).mappings().all()
             return {"items": [_row_to_dict(r) for r in rows], "limit": limit, "offset": offset}
 
-    @app.get("/api/promotion/recommendations")
+    @app.get("/api/promotion/recommendations", response_model=dto.PromotionRecListResponse)
     def promo_list(
         status: Literal["PENDING", "APPROVED", "REJECTED", "SUPERSEDED"] | None = None,
         category: str | None = None,
@@ -227,16 +228,16 @@ def register_promotion_routes(
                 raise HTTPException(404, "promotion recommendation not found")
             return _row_to_dict(row)
 
-    @app.get("/api/promotion/recommendations/{rec_id}")
+    @app.get("/api/promotion/recommendations/{rec_id}", response_model=dto.PromotionRecDetailResponse)
     def promo_detail(rec_id: UUID, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         return _get_rec_row(rec_id, principal)
 
-    @app.get("/api/promotion/recommendations/{rec_id}/alternatives")
+    @app.get("/api/promotion/recommendations/{rec_id}/alternatives", response_model=dto.PromotionAlternativesResponse)
     def promo_alternatives(rec_id: UUID, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         r = _get_rec_row(rec_id, principal)
         return {"recommendation_id": str(rec_id), "alternatives": r["alternatives_json"], "impact_classification": "ESTIMATE"}
 
-    @app.get("/api/promotion/recommendations/{rec_id}/evidence")
+    @app.get("/api/promotion/recommendations/{rec_id}/evidence", response_model=dto.PromotionEvidenceResponse)
     def promo_evidence(rec_id: UUID, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         r = _get_rec_row(rec_id, principal)
         return {
@@ -250,7 +251,7 @@ def register_promotion_routes(
             "knowledge_cutoff": r["knowledge_cutoff"],
         }
 
-    @app.get("/api/promotion/recommendations/{rec_id}/sensitivity")
+    @app.get("/api/promotion/recommendations/{rec_id}/sensitivity", response_model=dto.PromotionSensitivityResponse)
     def promo_sensitivity(rec_id: UUID, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         r = _get_rec_row(rec_id, principal)
         alts = r.get("alternatives_json") or []
@@ -259,22 +260,32 @@ def register_promotion_routes(
         cand = next((a for a in alts if a.get("is_selected")), alts[0])
         a0 = cand["economics"]
         raw_f = cand.get("funding") or {}
+        src_in = r.get("source_inputs_json") or {}
+        if isinstance(src_in, str):
+            import json as _json
+            src_in = _json.loads(src_in)
+        # Use authoritative exact 4dp source inputs when available (avoid 2dp rounding drift in alternatives_json).
+        eff_regular_price = Decimal(str(src_in.get("regular_price", a0["regular_price"])))
+        eff_promo_price = Decimal(str(src_in.get("promo_price", a0["promo_price"])))
+        eff_unit_cost = Decimal(str(src_in.get("unit_cost", a0["unit_cost"])))
+        eff_per_unit_funding = Decimal(str(src_in.get("funding_per_unit", raw_f.get("per_unit_funding", "0.00"))))
+        raw_cap = src_in["funding_cap"] if "funding_cap" in src_in else raw_f.get("cap_amount")
         funding = FundingTerms(
-            funding_id=raw_f.get("funding_id"),
+            funding_id=src_in.get("funding_id", raw_f.get("funding_id")),
             supplier_name=raw_f.get("supplier_name"),
-            per_unit_funding=Decimal(str(raw_f.get("per_unit_funding", "0.00"))),
-            cap_amount=Decimal(str(raw_f["cap_amount"])) if raw_f.get("cap_amount") is not None else None,
-            verified=bool(raw_f.get("verified", False)),
-            currency=str(raw_f.get("currency", a0.get("currency", "GBP"))),
+            per_unit_funding=eff_per_unit_funding,
+            cap_amount=Decimal(str(raw_cap)) if raw_cap is not None else None,
+            verified=bool(src_in.get("funding_verified", raw_f.get("verified", False))),
+            currency=str(src_in.get("currency", raw_f.get("currency", a0.get("currency", "GBP")))),
         )
-        cur = str(a0.get("currency", "GBP"))
+        cur = str(src_in.get("currency", a0.get("currency", "GBP")))
         base_q = int(a0["expected_demand_units"])
         scenarios = []
         for mult_label, delta_q in (("DOWNSIDE_-15PCT", -max(1, int(base_q * 0.15))), ("BASE", 0), ("UPSIDE_+15PCT", max(1, int(base_q * 0.15)))):
             econ = evaluate_promotion_economics(
-                regular_price=Decimal(str(a0["regular_price"])),
-                promo_price=Decimal(str(a0["promo_price"])),
-                unit_cost=Decimal(str(a0["unit_cost"])),
+                regular_price=eff_regular_price,
+                promo_price=eff_promo_price,
+                unit_cost=eff_unit_cost,
                 baseline_fulfilled_units=int(a0["baseline_fulfilled_units"]),
                 expected_demand_units=max(0, base_q + delta_q),
                 available_stock_units=int(a0["available_stock_units"]),
@@ -302,67 +313,75 @@ def register_promotion_routes(
             "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
         }
 
-    @app.get("/api/promotion/draft-plans")
+    @app.get("/api/promotion/draft-plans", response_model=dto.PromotionDraftPlansResponse)
     def promo_draft_plans(
         category: str | None = None,
         world_version: str | None = None,
         scenario_id: str | None = None,
         currency: str | None = None,
+        cycle_id: str | None = None,
         principal: Principal = Depends(principal_dep),
     ) -> dict[str, Any]:
-        clauses = ["r.status = 'PENDING'", "r.action IN ('PROPOSE_PROMOTION', 'ESCALATE_REVIEW')"]
-        res_clauses = ["b.status = 'RESERVED'"]
+        # D05: Single joined relational scope for BOTH draft_items and total_reserved_budget!
+        clauses = [
+            "r.status = 'PENDING'",
+            "r.action IN ('PROPOSE_PROMOTION', 'ESCALATE_REVIEW')",
+            "b.status = 'RESERVED'",
+            "b.expires_at > now()",
+        ]
         params: dict[str, Any] = {}
         if not _apply_principal_category_filter(principal, category, clauses, params, column="r.category"):
             return {
-                "filters": {"category": category, "world_version": world_version, "scenario_id": scenario_id, "currency": currency},
+                "filters": {"category": category, "world_version": world_version, "scenario_id": scenario_id, "currency": currency, "cycle_id": cycle_id},
                 "draft_items": [],
                 "total_reserved_budget": "0.00",
                 "impact_classification": "ESTIMATE",
                 "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
             }
-        # Mirror identical category predicate on budget_reservation totals
-        if category:
-            res_clauses.append("b.category = :_req_cat")
-        elif principal.allowed_categories is not None:
-            res_clauses.append("b.category = ANY(:_allowed_cats)")
         if world_version:
             clauses.append("r.world_version = :wv")
-            res_clauses.append("b.world_version = :wv")
             params["wv"] = world_version
         if scenario_id:
             clauses.append("r.scenario_id = :sc")
-            res_clauses.append("b.scenario_id = :sc")
             params["sc"] = scenario_id
         if currency:
             clauses.append("r.currency = :cur")
-            res_clauses.append("b.currency = :cur")
             params["cur"] = currency
+        if cycle_id:
+            clauses.append("r.cycle_id = :cyc")
+            params["cyc"] = cycle_id
+        where_sql = " AND ".join(clauses)
         with engine_fn().connect() as conn:
             rows = conn.execute(
                 text(f"""
                     SELECT r.recommendation_id, r.campaign_ref, r.world_version, r.scenario_id,
                            r.category, r.sku, r.store_scope, r.currency, r.action, r.cycle_id,
-                           r.delta_vs_baseline, r.incremental_fixed_cost, r.requires_escalation
+                           r.delta_vs_baseline, r.incremental_fixed_cost, r.requires_escalation,
+                           b.reserved_amount, b.expires_at AS reservation_expires_at
                     FROM promotion.recommendation r
-                    WHERE {' AND '.join(clauses)}
-                    ORDER BY r.category, r.sku
+                    JOIN promotion.budget_reservation b ON b.recommendation_id = r.recommendation_id
+                    WHERE {where_sql}
+                    ORDER BY r.category, r.sku, r.recommendation_id
                 """),
                 params,
             ).mappings().all()
-            res_total = conn.execute(
-                text(f"SELECT COALESCE(SUM(b.reserved_amount), 0) FROM promotion.budget_reservation b WHERE {' AND '.join(res_clauses)}"),
-                params,
-            ).scalar_one()
+            # Refuse mixing distinct currencies in a single monetary total
+            currencies = {str(r["currency"]) for r in rows}
+            total_reserved = (
+                sum((Decimal(str(r["reserved_amount"])) for r in rows), Decimal("0.00"))
+                if len(currencies) <= 1
+                else None
+            )
             return {
-                "filters": {"category": category, "world_version": world_version, "scenario_id": scenario_id, "currency": currency},
+                "filters": {"category": category, "world_version": world_version, "scenario_id": scenario_id, "currency": currency, "cycle_id": cycle_id},
                 "draft_items": [_row_to_dict(r) for r in rows],
-                "total_reserved_budget": str(res_total),
+                "total_reserved_budget": str(total_reserved) if total_reserved is not None else None,
+                "mixed_currencies": len(currencies) > 1,
                 "impact_classification": "ESTIMATE",
                 "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
             }
 
-    @app.get("/api/promotion/portfolios")
+    @app.get("/api/promotion/portfolios", response_model=dto.PromotionPortfolioListResponse)
     def promo_portfolios(
         category: str | None = None,
         cycle_id: str | None = None,
@@ -393,7 +412,7 @@ def register_promotion_routes(
             "execution_status": "DISABLED_NO_PROMOTION_EXECUTED",
         }
 
-    @app.get("/api/promotion/portfolios/{plan_id}")
+    @app.get("/api/promotion/portfolios/{plan_id}", response_model=dto.PromotionPortfolioDetailResponse)
     def promo_portfolio_detail(plan_id: UUID, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         with engine_fn().connect() as conn:
             row = promotion_portfolio.get_portfolio_plan(conn, plan_id)
@@ -403,6 +422,13 @@ def register_promotion_routes(
         return {**_row_to_dict(row), "lines": lines}
 
     def _decide(rec_id: UUID, body: PromotionDecisionRequest, outcome: str, principal: Principal) -> dict[str, Any]:
+        # Section 8: Check role authorization BEFORE disclosing whether rec_id exists (consistent 403 for viewers).
+        # Category scope is checked immediately after resolving the record's authoritative category below.
+        if principal.role not in ALLOWED_DECISION_ROLES:
+            raise HTTPException(
+                403,
+                f"role {principal.role!r} is not authorized to record promotion decisions",
+            )
         if body.decision != outcome:
             raise HTTPException(422, f"route outcome {outcome} conflicts with body.decision {body.decision}")
         if not body.acknowledged_estimate or (outcome == "APPROVED" and not body.acknowledged_risks):
@@ -430,12 +456,14 @@ def register_promotion_routes(
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except promotion_store.PromotionConflictError as exc:
+            if exc.code == "RESERVATION_EXPIRED":
+                promotion_store.mark_reservation_expired_if_due(engine_fn(), rec_id)
             raise HTTPException(409, {"code": exc.code, "message": str(exc), "reason_codes": exc.reason_codes}) from exc
 
-    @app.post("/api/promotion/recommendations/{rec_id}/approve")
+    @app.post("/api/promotion/recommendations/{rec_id}/approve", response_model=dto.PromotionDecisionResponse)
     def promo_approve(rec_id: UUID, body: PromotionDecisionRequest, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         return _decide(rec_id, body, "APPROVED", principal)
 
-    @app.post("/api/promotion/recommendations/{rec_id}/reject")
+    @app.post("/api/promotion/recommendations/{rec_id}/reject", response_model=dto.PromotionDecisionResponse)
     def promo_reject(rec_id: UUID, body: PromotionDecisionRequest, principal: Principal = Depends(principal_dep)) -> dict[str, Any]:
         return _decide(rec_id, body, "REJECTED", principal)

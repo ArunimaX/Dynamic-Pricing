@@ -71,11 +71,25 @@ def test_phase5final_portfolios_cycles_concurrency_db_auth_and_p14(test_db_url) 
             )
             for i in range(1, 4)
         ]
+        src_map = {
+            c.candidate_id: {
+                "regular_price": "10.00",
+                "promo_price": "9.00",
+                "unit_cost": "6.00",
+                "currency": "GBP",
+                "funding_verified": False,
+                "funding_id": None,
+                "per_unit_funding": "0.0000",
+                "funding_cap_amount": None,
+            }
+            for c in cands
+        }
         with eng.begin() as conn:
             res = promotion_portfolio.plan_and_persist_portfolio(
                 conn, world_version="w1-p5f", scenario_id="baseline", category="snacks",
                 business_date=date(2026, 11, 29), knowledge_cutoff=datetime(2026, 11, 29, 12, 0, tzinfo=UTC),
                 candidates=cands, cycle_id="CYC-DEC", idempotency_key="p5f:port:1", emit_outbox=False,
+                source_inputs_by_candidate_id=src_map,
             )
             assert res["selected_count"] == 2
             assert res["evaluated_count"] == 3
@@ -85,6 +99,7 @@ def test_phase5final_portfolios_cycles_concurrency_db_auth_and_p14(test_db_url) 
                 conn, world_version="w1-p5f", scenario_id="baseline", category="snacks",
                 business_date=date(2026, 11, 29), knowledge_cutoff=datetime(2026, 11, 29, 12, 0, tzinfo=UTC),
                 candidates=cands, cycle_id="CYC-DEC", idempotency_key="p5f:port:1", emit_outbox=False,
+                source_inputs_by_candidate_id=src_map,
             )
             assert replay["replayed"] is True and replay["plan_id"] == res["plan_id"]
 
@@ -101,6 +116,11 @@ def test_phase5final_portfolios_cycles_concurrency_db_auth_and_p14(test_db_url) 
 
         # 3. Concurrent 300 vs 300 approvals against a 500 cycle budget -> exactly 1 success, 1 conflict!
         with eng.begin() as conn:
+            conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-RACE-1', 'Race Store', 'SOUTH', 'SUPERMARKET', 'p5f', 'w1-race') ON CONFLICT DO NOTHING"))
+            for _idx in (1, 2):
+                conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, 'oils', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5f', 'w1-race') ON CONFLICT DO NOTHING"), {"sku": f"OIL-RACE-{_idx}"})
+                conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'p5f', 'w1-race') ON CONFLICT DO NOTHING"), {"sku": f"OIL-RACE-{_idx}"})
+                conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-RACE-1', '2026-11-29', 300, 'p5f', 'w1-race') ON CONFLICT DO NOTHING"), {"sku": f"OIL-RACE-{_idx}"})
             promotion_portfolio.create_planning_cycle(
                 conn, cycle_id="CYC-RACE", world_version="w1-race", scenario_id="baseline",
                 category="oils", cycle_start=date(2026, 12, 1), cycle_end=date(2027, 1, 1),
@@ -124,7 +144,7 @@ def test_phase5final_portfolios_cycles_concurrency_db_auth_and_p14(test_db_url) 
                     scenario_id=r.scenario_id, business_date=r.business_date, policy_version=r.policy_version,
                     policy_digest=r.policy_digest, status="SUCCEEDED", recommendation_count=1,
                 )
-                promotion_store.persist_recommendation(conn, r, idempotency_key=f"race:{idx}", emit_outbox=False, cycle_id="CYC-RACE")
+                promotion_store.persist_recommendation(conn, r, idempotency_key=f"race:{idx}", emit_outbox=False, cycle_id="CYC-RACE", source_inputs={"regular_price": "10.0000", "promo_price": "9.0000", "unit_cost": "6.0000", "currency": "GBP"})
 
         def _approve(rec):
             try:
@@ -156,12 +176,16 @@ def test_phase5final_portfolios_cycles_concurrency_db_auth_and_p14(test_db_url) 
         )
         rj = st_jan["recommendation"]
         with eng.begin() as conn:
+            conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-P5F-1', 'P5F Store', 'SOUTH', 'SUPERMARKET', 'p5f', 'w1-p5f') ON CONFLICT DO NOTHING"))
+            conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES ('P5F-JAN-1', 'P5F JAN', 'snacks', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'p5f', 'w1-p5f') ON CONFLICT DO NOTHING"))
+            conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES ('P5F-JAN-1', '2026-11-29', 10.00, 'p5f', 'w1-p5f') ON CONFLICT DO NOTHING"))
+            conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES ('P5F-JAN-1', 'S-P5F-1', '2026-11-29', 300, 'p5f', 'w1-p5f') ON CONFLICT DO NOTHING"))
             promotion_store.persist_agent_run(
                 conn, run_id=st_jan["run_id"], agent_version=AGENT_VERSION, world_version=rj.world_version,
                 scenario_id=rj.scenario_id, business_date=rj.business_date, policy_version=rj.policy_version,
                 policy_digest=rj.policy_digest, status="SUCCEEDED", recommendation_count=1,
             )
-            promotion_store.persist_recommendation(conn, rj, idempotency_key="jan:1", emit_outbox=False, cycle_id="CYC-JAN")
+            promotion_store.persist_recommendation(conn, rj, idempotency_key="jan:1", emit_outbox=False, cycle_id="CYC-JAN", source_inputs={"regular_price": "10.0000", "promo_price": "9.0000", "unit_cost": "6.0000", "currency": "GBP"})
             promotion_store.record_decision(
                 conn, recommendation_id=rj.recommendation_id, decision="APPROVED",
                 decided_by="dir-jan", decided_role="category_director",
@@ -177,8 +201,18 @@ def test_phase5final_portfolios_cycles_concurrency_db_auth_and_p14(test_db_url) 
                 ON CONFLICT DO NOTHING
             """))
             conn.execute(text("""
+                INSERT INTO core.store (store_id, name, region, format, source, world_version)
+                VALUES ('P5F-DB-S1', 'DB Truth Store', 'North', 'supermarket', 'p5f', 'w1-p5f-db')
+                ON CONFLICT DO NOTHING
+            """))
+            conn.execute(text("""
                 INSERT INTO facts.our_price (sku, price_date, price, source, world_version)
                 VALUES ('P5F-DB-1', :bd, 10.00, 'p5f', 'w1-p5f-db')
+                ON CONFLICT DO NOTHING
+            """), {"bd": date(2026, 11, 29)})
+            conn.execute(text("""
+                INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version)
+                VALUES ('P5F-DB-1', 'P5F-DB-S1', :bd, 200, 'p5f', 'w1-p5f-db')
                 ON CONFLICT DO NOTHING
             """), {"bd": date(2026, 11, 29)})
             register_all_subscriptions(conn)

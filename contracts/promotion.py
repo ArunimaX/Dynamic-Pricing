@@ -155,6 +155,20 @@ class PromotionEconomics(_Strict):
     first_strictly_profitable_units: int | None = None
     classification: Literal["ESTIMATE"] = "ESTIMATE"
 
+    @field_validator(
+        "baseline_fulfilled_units",
+        "expected_demand_units",
+        "available_stock_units",
+        "fulfilled_units",
+        "unmet_demand_units",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_units(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError("boolean values are forbidden for unit quantities")
+        return v
+
 
 class PromotionCandidate(_Strict):
     candidate_id: str

@@ -450,7 +450,7 @@ def list_forecasts(
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.daily_forecast {where}
-            ORDER BY origin_date DESC, sku, store_id, horizon_step
+            ORDER BY origin_date DESC, sku, store_id, horizon_step, forecast_id
             LIMIT :lim OFFSET :off
         """), params).mappings().all()
     return [dict(r) for r in rows]
@@ -487,7 +487,7 @@ def list_inventory_risks(
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.inventory_risk_assessment {where}
-            ORDER BY origin_date DESC, sku, location_id
+            ORDER BY origin_date DESC, sku, location_id, risk_id
             LIMIT :lim OFFSET :off
         """), params).mappings().all()
     return [dict(r) for r in rows]
@@ -511,7 +511,7 @@ def list_replenishment_estimates(
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.replenishment_estimate {where}
-            ORDER BY origin_date DESC, sku, location_id
+            ORDER BY origin_date DESC, sku, location_id, estimate_id
             LIMIT :lim OFFSET :off
         """), params).mappings().all()
     return [dict(r) for r in rows]

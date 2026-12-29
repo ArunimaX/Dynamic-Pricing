@@ -350,11 +350,30 @@ def _evaluate_scenarios_node(state: CommercialAgentState) -> CommercialAgentStat
                 p_cannib = Decimal(str(promo_src.get("cannibalization_cost") or "0.00"))
                 p_disp = Decimal(str(promo_src.get("post_event_displacement_cost") or "0.00"))
                 p_halo = Decimal(str(promo_src.get("evidenced_halo_benefit") or "0.00"))
-                p_fund = Decimal(str(
-                    promo_src.get("verified_funding_applied")
-                    if promo_src.get("verified_funding_applied") is not None
-                    else (promo_src.get("funding_applied") or "0.00")
-                ))
+                # D03: Recompute verified supplier funding against CAPPED commercial fulfillment!
+                capped_fulfilled = min(p_dem, max(0, p_stk))
+                if promo_src.get("funding_per_unit") is not None and promo_src.get("funding_verified") is not None:
+                    if bool(promo_src.get("funding_verified")) and str(promo_src.get("funding_currency") or promo_currency) == promo_currency:
+                        f_pu = Decimal(str(promo_src["funding_per_unit"]))
+                        raw_cap = promo_src.get("funding_cap")
+                        f_cap = Decimal(str(raw_cap)) if raw_cap is not None else None
+                        p_fund = f_pu * Decimal(capped_fulfilled)
+                        if f_cap is not None:
+                            p_fund = min(p_fund, f_cap)
+                    else:
+                        p_fund = Decimal("0.00")
+                else:
+                    orig_ful = promo_src.get("fulfilled_units")
+                    orig_fund = Decimal(str(
+                        promo_src.get("verified_funding_applied")
+                        if promo_src.get("verified_funding_applied") is not None
+                        else (promo_src.get("funding_applied") or "0.00")
+                    ))
+                    # Never carry precomputed funding across reduced fulfillment!
+                    if orig_ful is not None and int(orig_ful) == capped_fulfilled:
+                        p_fund = orig_fund
+                    else:
+                        p_fund = Decimal("0.00")
                 extra_promo_costs = p_fixed + p_log + p_cannib + p_disp
                 p_alt = evaluate_commercial_alternative(
                     action_type=CommercialActionType.PROMOTE,
@@ -617,6 +636,18 @@ def build_commercial_graph():
     return g.compile()
 
 
+class CommercialInputError(ValueError):
+    """Raised when required direct inputs to run_commercial_agent are missing or invalid."""
+
+
+def _validate_positive_decimal(name: str, value: object) -> Decimal:
+    if not isinstance(value, Decimal) or not value.is_finite() or value <= Decimal("0"):
+        raise CommercialInputError(
+            f"INVALID_COMMERCIAL_INPUT:{name}: expected positive finite Decimal, got {value!r}"
+        )
+    return value
+
+
 def run_commercial_agent(
     *,
     sku: str,
@@ -663,6 +694,11 @@ def run_commercial_agent(
     promotion_source: dict[str, object] | None = None,
     run_id: UUID | None = None,
 ) -> CommercialAgentState:
+    _validate_positive_decimal("current_price", current_price)
+    _validate_positive_decimal("match_price", match_price)
+    _validate_positive_decimal("unit_cost", unit_cost)
+    if projected_unit_cost is not None:
+        _validate_positive_decimal("projected_unit_cost", projected_unit_cost)
     app = build_commercial_graph()
     initial: CommercialAgentState = {
         "run_id": run_id or uuid4(),

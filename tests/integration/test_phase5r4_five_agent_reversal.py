@@ -222,20 +222,25 @@ def test_phase5r4_budget_window_grid_and_five_agent_reversal(test_db_url) -> Non
         rec_prior = st_prior["recommendation"]
 
         with eng.begin() as conn:
+            conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-R4-BUD', 'R4 Budget Store', 'SOUTH', 'SUPERMARKET', 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"))
+            for _sku, _oh in (("R4-BUD-WIN", 200), ("R4-BUD-PRIOR", 300), ("R4-WIN-E", 200)):
+                conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, 'r4_budget', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"), {"sku": _sku})
+                conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"), {"sku": _sku})
+                conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-R4-BUD', '2026-11-29', :oh, 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"), {"sku": _sku, "oh": _oh})
             promotion_store.persist_agent_run(
                 conn, run_id=st_win["run_id"], agent_version=PROMO_AGENT_VER,
                 world_version=rec_win.world_version, scenario_id=rec_win.scenario_id,
                 business_date=rec_win.business_date, policy_version=rec_win.policy_version,
                 policy_digest=rec_win.policy_digest, status="SUCCEEDED", recommendation_count=1,
             )
-            promotion_store.persist_recommendation(conn, rec_win, idempotency_key=f"r4:win:{rec_win.recommendation_id}", emit_outbox=False)
+            promotion_store.persist_recommendation(conn, rec_win, idempotency_key=f"r4:win:{rec_win.recommendation_id}", emit_outbox=False, source_inputs={"regular_price": "10.0000", "promo_price": "9.0000", "unit_cost": "6.0000", "currency": "GBP"})
             promotion_store.persist_agent_run(
                 conn, run_id=st_prior["run_id"], agent_version=PROMO_AGENT_VER,
                 world_version=rec_prior.world_version, scenario_id=rec_prior.scenario_id,
                 business_date=rec_prior.business_date, policy_version=rec_prior.policy_version,
                 policy_digest=rec_prior.policy_digest, status="SUCCEEDED", recommendation_count=1,
             )
-            promotion_store.persist_recommendation(conn, rec_prior, idempotency_key=f"r4:prior:{rec_prior.recommendation_id}", emit_outbox=False)
+            promotion_store.persist_recommendation(conn, rec_prior, idempotency_key=f"r4:prior:{rec_prior.recommendation_id}", emit_outbox=False, source_inputs={"regular_price": "10.0000", "promo_price": "9.0000", "unit_cost": "6.0000", "currency": "GBP"})
             win_res = Decimal(str(conn.execute(
                 text("SELECT reserved_amount FROM promotion.budget_reservation WHERE recommendation_id = :id"),
                 {"id": rec_win.recommendation_id},
@@ -287,6 +292,11 @@ def test_phase5r4_budget_window_grid_and_five_agent_reversal(test_db_url) -> Non
         )
         rec_mm = st_mm["recommendation"]
         with eng.begin() as conn:
+            conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-R4-BUD', 'R4 Budget Store', 'SOUTH', 'SUPERMARKET', 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"))
+            for _sku, _oh in (("R4-BUD-WIN", 200), ("R4-BUD-PRIOR", 300), ("R4-WIN-E", 200)):
+                conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES (:sku, :sku, 'r4_budget', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"), {"sku": _sku})
+                conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES (:sku, '2026-11-29', 10.00, 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"), {"sku": _sku})
+                conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES (:sku, 'S-R4-BUD', '2026-11-29', :oh, 'r4', 'w1-r4-bud') ON CONFLICT DO NOTHING"), {"sku": _sku, "oh": _oh})
             promotion_store.persist_agent_run(
                 conn, run_id=st_mm["run_id"], agent_version=PROMO_AGENT_VER,
                 world_version=rec_mm.world_version, scenario_id=rec_mm.scenario_id,
@@ -328,6 +338,10 @@ def test_phase5r4_budget_window_grid_and_five_agent_reversal(test_db_url) -> Non
         )
         rec_e, rec_l = st_e["recommendation"], st_l["recommendation"]
         with eng.begin() as conn:
+            conn.execute(text("INSERT INTO core.store (store_id, name, region, format, source, world_version) VALUES ('S-R4-NV', 'R4 NV Store', 'SOUTH', 'SUPERMARKET', 'r4', 'w1-r4-nonov') ON CONFLICT DO NOTHING"))
+            conn.execute(text("INSERT INTO core.product (sku, name, category, brand_tier, pack_size, unit, cost, currency, is_kvi, source, world_version) VALUES ('R4-NONOV', 'R4-NONOV', 'r4_nonov', 'NATIONAL', 1.000, 'kg', 6.0000, 'GBP', false, 'r4', 'w1-r4-nonov') ON CONFLICT DO NOTHING"))
+            conn.execute(text("INSERT INTO facts.our_price (sku, price_date, price, source, world_version) VALUES ('R4-NONOV', '2026-11-29', 10.00, 'r4', 'w1-r4-nonov') ON CONFLICT DO NOTHING"))
+            conn.execute(text("INSERT INTO facts.stock_snapshot (sku, store_id, snapshot_date, on_hand, source, world_version) VALUES ('R4-NONOV', 'S-R4-NV', '2026-11-29', 200, 'r4', 'w1-r4-nonov') ON CONFLICT DO NOTHING"))
             for st_x, r_x in ((st_e, rec_e), (st_l, rec_l)):
                 promotion_store.persist_agent_run(
                     conn, run_id=st_x["run_id"], agent_version=PROMO_AGENT_VER,
@@ -335,7 +349,7 @@ def test_phase5r4_budget_window_grid_and_five_agent_reversal(test_db_url) -> Non
                     business_date=r_x.business_date, policy_version=r_x.policy_version,
                     policy_digest=r_x.policy_digest, status="SUCCEEDED", recommendation_count=1,
                 )
-                promotion_store.persist_recommendation(conn, r_x, idempotency_key=f"r4:nv:{r_x.recommendation_id}", emit_outbox=False)
+                promotion_store.persist_recommendation(conn, r_x, idempotency_key=f"r4:nv:{r_x.recommendation_id}", emit_outbox=False, source_inputs={"regular_price": "10.0000", "promo_price": "9.0000", "unit_cost": "6.0000", "currency": "GBP"})
                 promotion_store.supersede_pending_recommendations(
                     conn, world_version=r_x.world_version, scenario_id=r_x.scenario_id,
                     sku=r_x.sku, store_scope=r_x.store_scope,
@@ -376,9 +390,12 @@ def test_phase5r4_budget_window_grid_and_five_agent_reversal(test_db_url) -> Non
                     incremental_fixed_cost=Decimal("20.00"),
                     generate_grid=True,
                     grid_demand_by_discount={"5.0": 120, "10.0": 150, "15.0": 165, "20.0": 170},
+                    fixture_mode=True,
                 ),
             ))
-        g_counts = _drain_worker(eng, "r4-grid-w")
+        g_handlers = build_default_consumer_handlers()
+        g_handlers["promotion_optimization_agent.v1"] = lambda conn, env: __import__("agents.promotion.consumer", fromlist=["handle_promotion_event"]).handle_promotion_event(conn, env, allow_fixture_mode=True)
+        g_counts = run_worker_once(eng, worker_id="r4-grid-w", handlers=g_handlers, batch_size=20)
         assert g_counts["retry_wait"] == 0 and g_counts["dead_letter"] == 0
         with eng.connect() as conn:
             g_row = conn.execute(

@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   backend:
-    name: Backend tests and coverage
+    name: Backend tests and branch coverage
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -37,6 +37,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_test
       TEST_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_test
+      UC4_REQUIRE_TEST_DB: "1"
       LLM_ENABLED: "false"
       AUTH_MODE: deny
       PYTHONPATH: .
@@ -49,13 +50,27 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt
       - run: python -m pip check
-      - run: python -m pytest tests/unit/test_engines_competitive.py tests/unit/test_ridge_float_frame.py -q
-      - run: python -m pytest tests/integration/test_expiry.py -q
-      - run: python -m pytest -q
-      - run: python -m pytest --cov=engines --cov-branch --cov-report=term-missing
+      - run: python -m compileall -q agents api contracts db engines infra policy scripts tests
+      - name: Migrate test database through 031
+        run: python -m db.migrate
+      - name: Full backend pytest with branch coverage (strict DB required)
+        run: >-
+          python -m pytest
+          --junitxml=ci-backend-junit.xml
+          --cov=agents --cov=api --cov=contracts --cov=db --cov=engines --cov=infra --cov=policy
+          --cov-branch
+          --cov-report=term-missing:skip-covered
+      - name: Upload redacted backend JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-junit
+          path: ci-backend-junit.xml
+          retention-days: 7
+          if-no-files-found: ignore
 
   frontend:
-    name: Cockpit unit tests, build, and browser acceptance
+    name: Cockpit unit tests, build, and mocked browser acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -88,5 +103,86 @@ jobs:
         with:
           name: cockpit-playwright-failure-artifacts
           path: ui/cockpit/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  phase51-acceptance:
+    name: Phase 5.1 connected, negative-control, migration, concurrency, and live full-stack acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: uc4_ci
+          POSTGRES_PASSWORD: uc4_ci_ephemeral_password
+          POSTGRES_DB: uc4_accept
+          TZ: UTC
+          PGTZ: UTC
+        ports:
+          - 127.0.0.1:5433:5432
+        options: >-
+          --health-cmd="pg_isready -U uc4_ci -d uc4_accept"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=15
+    env:
+      BASE_DB_URL: postgresql://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_accept
+      DATABASE_URL: postgresql://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_accept
+      LLM_ENABLED: "false"
+      AUTH_MODE: deny
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ui/cockpit/package-lock.json
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt
+      - name: Install and build cockpit for live full-stack specs
+        working-directory: ui/cockpit
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Verify migration paths 001-031 and populated upgrades
+        run: |
+          mkdir -p "$RUNNER_TEMP/phase51-out"
+          python -m scripts.verify_migration_upgrades --admin-url "$BASE_DB_URL" --output-dir "$RUNNER_TEMP/phase51-out"
+      - name: Verify concurrency serialization matrix
+        run: python -m scripts.verify_concurrency_matrix --db-url "$BASE_DB_URL" --output-dir "$RUNNER_TEMP/phase51-out" --repetitions 1
+      - name: Connected five-agent acceptance and 80 CLI negative controls
+        run: |
+          python -m scripts.run_phase51_final_connected \
+            --base-db-url "$BASE_DB_URL" \
+            --output-dir "$RUNNER_TEMP/phase51-out" \
+            --contract-file tests/fixtures/phase51_final_r2_contract_v3.json
+          python -m scripts.run_phase51_final_r2_negative_controls \
+            --bundle "$RUNNER_TEMP/phase51-out/phase51-final-r2-acceptance-bundle.json" \
+            --contract tests/fixtures/phase51_final_r2_contract_v3.json \
+            --output-dir "$RUNNER_TEMP/phase51-out"
+      - name: Live full-stack browser and production worker acceptance (isolated demo identities inside runner)
+        run: |
+          python -m scripts.run_live_fullstack_acceptance \
+            --base-db-url "$BASE_DB_URL" \
+            --output-dir "$RUNNER_TEMP/phase51-out"
+      - name: Upload redacted acceptance summaries (no credentials or .env)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase51-acceptance-summaries
+          path: |
+            ${{ runner.temp }}/phase51-out/migration-upgrade-matrix.json
+            ${{ runner.temp }}/phase51-out/transaction-concurrency-matrix.json
+            ${{ runner.temp }}/phase51-out/phase51-final-r2-contract-enforcement.json
+            ${{ runner.temp }}/phase51-out/phase51-final-r2-integrated-negative-controls.json
+            ${{ runner.temp }}/phase51-out/live-worker-integration-matrix.json
+            ${{ runner.temp }}/phase51-out/live-post-db-verification.json
           retention-days: 7
           if-no-files-found: ignore

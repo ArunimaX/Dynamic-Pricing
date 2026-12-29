@@ -230,20 +230,29 @@ def evaluate_promotion_economics(
     ):
         if val < Decimal("0"):
             raise ValueError(f"NEGATIVE_COST_OR_ADJUSTMENT: {name} must be >= 0, got {val}")
-    if baseline_fulfilled_units < 0 or expected_demand_units < 0 or available_stock_units < 0:
-        raise ValueError("NEGATIVE_UNITS: unit counts must be >= 0")
+    for uname, uval in (
+        ("baseline_fulfilled_units", baseline_fulfilled_units),
+        ("expected_demand_units", expected_demand_units),
+        ("available_stock_units", available_stock_units),
+    ):
+        if isinstance(uval, bool) or not isinstance(uval, int) or uval < 0:
+            raise ValueError(f"INVALID_UNITS: {uname}={uval!r} must be a non-negative integer")
     if baseline_fulfilled_units > available_stock_units:
         raise ValueError(
             f"IMPOSSIBLE_BASELINE_EXCEEDS_STOCK: baseline_fulfilled_units ({baseline_fulfilled_units}) "
             f"> available_stock_units ({available_stock_units})"
         )
     if conservative_demand_units is not None:
+        if isinstance(conservative_demand_units, bool) or not isinstance(conservative_demand_units, int):
+            raise ValueError(f"INVALID_SCENARIO_ORDER: conservative_demand_units={conservative_demand_units!r} must be an integer")
         if conservative_demand_units < 0 or conservative_demand_units > expected_demand_units:
             raise ValueError(
                 f"INVALID_SCENARIO_ORDER: conservative_demand_units ({conservative_demand_units}) "
                 f"must satisfy 0 <= conservative <= expected ({expected_demand_units})"
             )
     if upside_demand_units is not None:
+        if isinstance(upside_demand_units, bool) or not isinstance(upside_demand_units, int):
+            raise ValueError(f"INVALID_SCENARIO_ORDER: upside_demand_units={upside_demand_units!r} must be an integer")
         if upside_demand_units < expected_demand_units:
             raise ValueError(
                 f"INVALID_SCENARIO_ORDER: upside_demand_units ({upside_demand_units}) "
@@ -471,7 +480,7 @@ def generate_promotion_grid(
     regular_price: Decimal,
     unit_cost: Decimal,
     baseline_fulfilled_units: int,
-    expected_demand_by_discount: dict[Decimal, int],
+    expected_demand_by_discount: dict[Decimal, int] | None = None,
     available_stock_units: int,
     incremental_fixed_cost: Decimal = Decimal("0.00"),
     cannibalization_cost: Decimal = Decimal("0.00"),
@@ -480,14 +489,49 @@ def generate_promotion_grid(
     price_match_active: bool = False,
     policy: dict[str, Any] | None = None,
     campaign_prefix: str = "GRID",
+    expected_demand_by_duration_discount: dict[tuple[int, Decimal], int] | None = None,
+    demand_duration_days: int | None = None,
 ) -> list[PromotionCandidate]:
-    """Enumerate bounded (start_date, duration, discount_pct) grid snapped to PR-08 approved endings."""
+    """Enumerate bounded (start_date, duration, discount_pct) grid snapped to PR-08 approved endings.
+
+    R04: Never reuse a single-duration demand estimate across different campaign durations.
+    When `expected_demand_by_duration_discount` is supplied, look up strictly by `(duration_days, discount_pct)`.
+    When only unscoped `expected_demand_by_discount` is supplied, bind it strictly to `demand_duration_days`
+    (defaulting to the shortest policy duration, e.g. 7 days) so longer windows are never silently fabricated.
+    """
     pol, _ = (policy, "") if policy is not None else load_promotion_policy()
     assm = pol["assumptions"]
     allowed_endings = tuple(str(x) for x in assm["PR-08_allowed_price_endings"]["value"])
     discounts = [Decimal(str(d)) for d in assm["PR-11_discount_grid_pct"]["value"]]
     durations = [int(d) for d in assm["PR-12_duration_grid_days"]["value"]]
     max_disc = Decimal(str(assm["PR-02_max_discount_pct"]["value"]))
+
+    norm_dur_demand: dict[tuple[int, Decimal], int] = {}
+    if expected_demand_by_duration_discount is not None:
+        for (raw_dur, raw_k), raw_v in expected_demand_by_duration_discount.items():
+            if isinstance(raw_dur, bool) or not isinstance(raw_dur, int) or raw_dur <= 0:
+                raise ValueError(f"INVALID_GRID_DURATION: {raw_dur!r}")
+            dk = Decimal(str(raw_k)).normalize()
+            if not dk.is_finite() or dk <= Decimal("0"):
+                raise ValueError(f"INVALID_GRID_DISCOUNT: {raw_k!r}")
+            if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v < 0:
+                raise ValueError(f"INVALID_GRID_DEMAND: duration={raw_dur}, discount={raw_k!r}, demand={raw_v!r}")
+            key = (raw_dur, dk)
+            if key in norm_dur_demand and norm_dur_demand[key] != raw_v:
+                raise ValueError(f"CONFLICTING_DUPLICATE_DISCOUNT_KEY: {key!r}")
+            norm_dur_demand[key] = raw_v
+    else:
+        bound_dur = demand_duration_days if demand_duration_days is not None else min(durations)
+        for raw_k, raw_v in (expected_demand_by_discount or {}).items():
+            dk = Decimal(str(raw_k)).normalize()
+            if not dk.is_finite() or dk <= Decimal("0"):
+                raise ValueError(f"INVALID_GRID_DISCOUNT: {raw_k!r}")
+            if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v < 0:
+                raise ValueError(f"INVALID_GRID_DEMAND: discount={raw_k!r}, demand={raw_v!r}")
+            key = (bound_dur, dk)
+            if key in norm_dur_demand and norm_dur_demand[key] != raw_v:
+                raise ValueError(f"CONFLICTING_DUPLICATE_DISCOUNT_KEY: {raw_k!r}")
+            norm_dur_demand[key] = raw_v
 
     out: list[PromotionCandidate] = []
     seen_ids: set[str] = set()
@@ -497,6 +541,9 @@ def generate_promotion_grid(
             for disc in discounts:
                 if disc > max_disc or disc <= Decimal("0"):
                     continue
+                dk = disc.normalize()
+                if (dur, dk) not in norm_dur_demand:
+                    continue
                 raw_p = regular_price * (Decimal("1") - disc / _HUNDRED)
                 snapped = _snap_to_allowed_ending(raw_p, allowed_endings)
                 if snapped >= regular_price or snapped <= Decimal("0"):
@@ -505,7 +552,7 @@ def generate_promotion_grid(
                 if cid in seen_ids:
                     continue
                 seen_ids.add(cid)
-                exp_dem = expected_demand_by_discount.get(disc, baseline_fulfilled_units)
+                exp_dem = norm_dur_demand[(dur, dk)]
                 out.append(evaluate_candidate_eligibility(
                     candidate_id=cid,
                     sku=sku,
