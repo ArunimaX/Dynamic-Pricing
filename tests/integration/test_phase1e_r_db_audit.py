@@ -103,6 +103,7 @@ def test_migration_abc_idempotency_and_rollback_cycle(seeded_db):
         "021_promotion_optimization.sql",
         "022_promotion_full_immutability.sql",
         "023_promotion_portfolios.sql",
+        "024_employee_submissions_and_team_review.sql",
     ]
     # C) Repeat migration runner -> idempotent no-op
     assert migrate(seeded_db, reset=False) == []
@@ -167,9 +168,11 @@ def test_auth_modes_and_no_checksum_probing_and_cost_freshness(seeded_db):
         conn.execute(text("TRUNCATE recs.revision_conflict, decisions.approval, recs.recommendation CASCADE"))
     graph.run(AS_OF, db_url=seeded_db, llm=None)
 
-    # AUTH_MODE=deny blocks even with spoofed demo header
+    # AUTH_MODE=deny blocks reads & writes even with spoofed demo header
     deny_client = TestClient(create_app(seeded_db, auth_mode="deny"))
-    recs = deny_client.get("/api/recommendations", params={"status": "PENDING"}).json()
+    assert deny_client.get("/api/recommendations", params={"status": "PENDING"}).status_code == 403
+    demo_client = TestClient(create_app(seeded_db, auth_mode="demo"))
+    recs = demo_client.get("/api/recommendations", params={"status": "PENDING"}).json()
     snk = next(r for r in recs if r["scope"]["category"] == "snacks")
     oil = next(r for r in recs if r["scope"]["category"] == "cooking_oils")
     assert deny_client.post(
@@ -179,7 +182,6 @@ def test_auth_modes_and_no_checksum_probing_and_cost_freshness(seeded_db):
     ).status_code == 403
 
     # AUTH_MODE=demo: out-of-scope category gets 403 BEFORE checksum 422 check (no probing)
-    demo_client = TestClient(create_app(seeded_db, auth_mode="demo"))
     assert demo_client.post(
         f"/api/recommendations/{snk['id']}/approve",
         headers={DEMO_HEADER: "demo.oils.manager"},

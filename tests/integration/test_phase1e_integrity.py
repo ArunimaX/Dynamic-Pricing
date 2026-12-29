@@ -339,9 +339,10 @@ def test_auth_deny_by_default_and_role_category_guards(seeded_db):
         json={"reason": "Viewer cannot decide", "shown_checksum": chk},
     ).status_code == 403
 
-    # Category-scoped manager rejected on snacks (403)
+    # Category-scoped manager rejected on snacks reads (404 anti-IDOR) AND writes (403)
     oils_client = _client(seeded_db, principal=OILS_ONLY)
-    snk_chk = oils_client.get(f"/api/recommendations/{rid_snk}").json()["shown_checksum"]
+    assert oils_client.get(f"/api/recommendations/{rid_snk}").status_code == 404
+    snk_chk = viewer_client.get(f"/api/recommendations/{rid_snk}").json()["shown_checksum"]
     assert oils_client.post(
         f"/api/recommendations/{rid_snk}/approve",
         json={"reason": "Out of scope", "shown_checksum": snk_chk},
@@ -687,6 +688,7 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
         "021_promotion_optimization.sql",
         "022_promotion_full_immutability.sql",
         "023_promotion_portfolios.sql",
+        "024_employee_submissions_and_team_review.sql",
     ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid

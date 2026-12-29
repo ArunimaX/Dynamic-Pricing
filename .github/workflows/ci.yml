@@ -119,8 +119,6 @@ jobs:
     defaults:
       run:
         working-directory: ui/cockpit
-    env:
-      VITE_AUTH_MODE: demo
     steps:
       - uses: actions/checkout@v4
 
