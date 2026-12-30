@@ -51,6 +51,13 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
       TEST_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      TEST_ADMIN_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      UC4_MIGRATOR_PASSWORD: ci_migrator_pw_2026
+      UC4_APP_PASSWORD: ci_app_pw_2026
+      UC4_READONLY_PASSWORD: ci_readonly_pw_2026
+      MIGRATOR_DATABASE_URL: postgresql+psycopg://uc4_migrator:ci_migrator_pw_2026@127.0.0.1:5433/uc4_ci
+      APP_DATABASE_URL: postgresql+psycopg://uc4_app:ci_app_pw_2026@127.0.0.1:5433/uc4_ci
+      READONLY_DATABASE_URL: postgresql+psycopg://uc4_readonly:ci_readonly_pw_2026@127.0.0.1:5433/uc4_ci
       APP_ENV: testing
       AUTH_MODE: deny
       LLM_ENABLED: "false"
@@ -69,16 +76,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           python -m pip check
-          python -c "import api.main, api.collaboration_routes, infra.auth, infra.oidc, infra.collaboration_store, infra.commercial_decision_store, infra.scoping, infra.security, engines.commercial_decision; print('imports ok')"
+          python -c "import api.main, api.collaboration_routes, db.provision_roles, infra.auth, infra.oidc, infra.collaboration_store, infra.commercial_decision_store, infra.scoping, infra.security, engines.commercial_decision; print('imports ok')"
 
-      - name: Verify fresh migrations (001-024), idempotency, schema, FKs, and immutability
+      - name: Provision least-privilege PostgreSQL roles, migrate as uc4_migrator, and verify readonly access
         run: |
-          python -m db.migrate
-          python scripts/ci_verify_db.py --mode schema --expected-db uc4_ci --check-idempotent
+          python -m db.provision_roles --admin-url "${TEST_ADMIN_DATABASE_URL}" --db uc4_ci --phase roles
+          DATABASE_URL="${MIGRATOR_DATABASE_URL}" python -m db.migrate
+          DATABASE_URL="${MIGRATOR_DATABASE_URL}" python scripts/ci_verify_db.py --mode schema --expected-db uc4_ci --check-idempotent
+          python -m db.provision_roles --admin-url "${MIGRATOR_DATABASE_URL}" --db uc4_ci --phase grants
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py --mode counts --expected-db uc4_ci
 
-      - name: Verify auth/security modes (demo, deny, mocked OIDC)
+      - name: Verify auth/security modes, least-privilege DB isolation, and real PostgreSQL TLS
         run: |
-          python -m pytest tests/unit/test_phase7b1_auth.py tests/unit/test_phase7b3_collaboration.py tests/unit/test_phase7c_security.py -q
+          python -m pytest \
+            tests/unit/test_phase7b1_auth.py \
+            tests/unit/test_phase7b3_collaboration.py \
+            tests/unit/test_phase7c_security.py \
+            tests/unit/test_phase1_batch1_security.py \
+            tests/unit/test_phase1_batch2_tls.py \
+            tests/integration/test_phase1_batch2_db_security.py \
+            -v
 
       - name: Run full backend test suite (unit + PostgreSQL integration) with coverage
         run: |
@@ -174,8 +191,14 @@ jobs:
           --health-timeout=3s
           --health-retries=15
     env:
-      DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
-      TEST_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      DATABASE_URL: postgresql+psycopg://uc4_app:ci_app_pw_2026@127.0.0.1:5433/uc4_ci
+      TEST_DATABASE_URL: postgresql+psycopg://uc4_app:ci_app_pw_2026@127.0.0.1:5433/uc4_ci
+      ADMIN_DATABASE_URL: postgresql+psycopg://uc4_ci:uc4_ci_ephemeral_password@127.0.0.1:5433/uc4_ci
+      MIGRATOR_DATABASE_URL: postgresql+psycopg://uc4_migrator:ci_migrator_pw_2026@127.0.0.1:5433/uc4_ci
+      READONLY_DATABASE_URL: postgresql+psycopg://uc4_readonly:ci_readonly_pw_2026@127.0.0.1:5433/uc4_ci
+      UC4_MIGRATOR_PASSWORD: ci_migrator_pw_2026
+      UC4_APP_PASSWORD: ci_app_pw_2026
+      UC4_READONLY_PASSWORD: ci_readonly_pw_2026
       APP_ENV: testing
       AUTH_MODE: demo
       VITE_AUTH_MODE: demo
@@ -206,11 +229,14 @@ jobs:
           npm --prefix ui/cockpit ci --no-audit --no-fund
           cd ui/cockpit && npx playwright install --with-deps chromium
 
-      - name: Migrate, seed, and verify fresh uc4_ci database
+      - name: Provision roles, migrate/seed as uc4_migrator, and verify grants on uc4_ci database
         run: |
-          python -m db.migrate
-          python -m mockworld.load
-          python scripts/ci_verify_db.py --mode schema --expected-db uc4_ci --check-idempotent
+          python -m db.provision_roles --admin-url "${ADMIN_DATABASE_URL}" --db uc4_ci --phase roles
+          DATABASE_URL="${MIGRATOR_DATABASE_URL}" python -m db.migrate
+          DATABASE_URL="${MIGRATOR_DATABASE_URL}" python -m mockworld.load
+          DATABASE_URL="${MIGRATOR_DATABASE_URL}" python scripts/ci_verify_db.py --mode schema --expected-db uc4_ci --check-idempotent
+          python -m db.provision_roles --admin-url "${MIGRATOR_DATABASE_URL}" --db uc4_ci --phase grants
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py --mode counts --expected-db uc4_ci
 
       - name: Start FastAPI backend and Vite frontend (demo mode)
         run: |
@@ -237,7 +263,7 @@ jobs:
 
       - name: Verify draft v2 persisted in PostgreSQL before FastAPI restart
         run: |
-          python scripts/ci_verify_db.py \
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py \
             --mode check-submission \
             --expected-db uc4_ci \
             --title "CT Draft Oil v2 #${CT_RUN_TAG}" \
@@ -268,7 +294,7 @@ jobs:
 
       - name: Verify final database state, deterministic assignment, escalation parity, and audit chain
         run: |
-          python scripts/ci_verify_db.py \
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py \
             --mode check-submission \
             --expected-db uc4_ci \
             --title "CT Draft Oil v2 #${CT_RUN_TAG}" \
@@ -276,18 +302,18 @@ jobs:
             --assigned-manager simulated:demo.oils.manager > logs/ct-oil-sub.json
           cat logs/ct-oil-sub.json
           REC_ID="$(python -c "import json; print(json.load(open('logs/ct-oil-sub.json'))['linked_recommendation_id'])")"
-          python scripts/ci_verify_db.py \
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py \
             --mode check-escalation \
             --expected-db uc4_ci \
             --rec-id "${REC_ID}" \
             --status APPROVED
-          python scripts/ci_verify_db.py \
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py \
             --mode check-submission \
             --expected-db uc4_ci \
             --title "CT Snacks Isolation #${CT_RUN_TAG}" \
             --status SUBMITTED \
             --assigned-manager simulated:demo.pricing.manager
-          python scripts/ci_verify_db.py --mode counts --expected-db uc4_ci
+          DATABASE_URL="${READONLY_DATABASE_URL}" python scripts/ci_verify_db.py --mode counts --expected-db uc4_ci
 
       - name: Stop temporary CT processes
         if: always()

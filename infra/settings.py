@@ -1,8 +1,10 @@
 """All configuration comes from environment variables / the .env file (never hard-coded)."""
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
-from urllib.parse import unquote, urlparse, urlsplit
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -29,6 +31,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://uc4:uc4_local_dev@localhost:5433/uc4"
     test_database_url: str = "postgresql+psycopg://uc4:uc4_local_dev@localhost:5433/uc4_test"
+    db_sslrootcert: str | None = None
 
     llm_enabled: bool = True
     ollama_base_url: str = "http://localhost:11434"
@@ -119,15 +122,48 @@ def parse_oidc_category_map(raw: str | None) -> dict[str, frozenset[str] | None]
     return out
 
 
+_FORBIDDEN_SSLMODES = frozenset({"disable", "allow", "prefer", "require", "verify-ca"})
+
+
+def _validate_tls_ca_source(ca_value: str, *, env: str) -> str:
+    """Validate that a configured PostgreSQL CA setting is 'system' or a readable file."""
+    cleaned = ca_value.strip()
+    if not cleaned:
+        raise AuthConfigError(
+            f"trusted CA certificate must be configured via sslrootcert, DB_SSLROOTCERT, or PGSSLROOTCERT when APP_ENV={env!r}"
+        )
+    if cleaned.lower() == "system":
+        return "system"
+    ca_path = Path(cleaned)
+    try:
+        if not ca_path.is_file():
+            raise AuthConfigError(
+                f"configured PostgreSQL CA certificate file is missing or unreadable when APP_ENV={env!r}"
+            )
+        with ca_path.open("rb") as fh:
+            if not fh.read(32).strip():
+                raise AuthConfigError(
+                    f"configured PostgreSQL CA certificate file is empty when APP_ENV={env!r}"
+                )
+    except AuthConfigError:
+        raise
+    except OSError as exc:
+        raise AuthConfigError(
+            f"configured PostgreSQL CA certificate file is missing or unreadable when APP_ENV={env!r}"
+        ) from exc
+    return cleaned
+
+
 def validate_database_url(
     url: str | None,
     *,
     app_env: str | None = None,
     explicitly_configured: bool = True,
+    db_sslrootcert: str | None = None,
 ) -> str:
-    """Validate database URL shape and forbid missing/dev-default creds in staging/production.
+    """Validate database URL shape, creds, and TLS requirements per environment.
 
-    Never echoes the raw URL or embedded credentials in exception messages.
+    Never echoes the raw URL, paths, or embedded credentials in exception messages.
     """
     env = (app_env if app_env is not None else get_settings().app_env).strip().lower()
     if env not in VALID_APP_ENVS:
@@ -160,7 +196,60 @@ def validate_database_url(
                 f"development default database credentials are forbidden when APP_ENV={env!r}"
             )
 
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        ssl_modes = query.get("sslmode")
+        if not ssl_modes or not any(v.strip() for v in ssl_modes):
+            raise AuthConfigError(
+                f"DATABASE_URL must specify sslmode=verify-full when APP_ENV={env!r}"
+            )
+        if len(ssl_modes) > 1:
+            raise AuthConfigError(
+                f"DATABASE_URL must specify a single sslmode=verify-full when APP_ENV={env!r}"
+            )
+        ssl_mode = ssl_modes[0].strip().lower()
+        if ssl_mode != "verify-full":
+            mode_label = ssl_mode if ssl_mode in _FORBIDDEN_SSLMODES else "<unsupported>"
+            raise AuthConfigError(
+                f"DATABASE_URL sslmode={mode_label!r} is forbidden when APP_ENV={env!r}; require sslmode=verify-full"
+            )
+
+        url_ca = query.get("sslrootcert")
+        if url_ca is not None:
+            if len(url_ca) != 1:
+                raise AuthConfigError(
+                    f"DATABASE_URL must specify a single valid sslrootcert when APP_ENV={env!r}"
+                )
+            effective_ca = url_ca[0]
+        elif db_sslrootcert and db_sslrootcert.strip():
+            effective_ca = db_sslrootcert
+        else:
+            effective_ca = os.environ.get("PGSSLROOTCERT", "")
+        _validate_tls_ca_source(effective_ca, env=env)
+
     return cleaned
+
+
+def resolve_db_connect_args(
+    url: str | None = None,
+    *,
+    settings: Settings | None = None,
+    app_env: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve and validate the database URL and SQLAlchemy/psycopg TLS connect_args."""
+    cfg = settings if settings is not None else get_settings()
+    effective_url = url if url is not None else cfg.database_url
+    explicitly_configured = (url is not None) or ("database_url" in cfg.model_fields_set)
+    safe_url = validate_database_url(
+        effective_url,
+        app_env=app_env if app_env is not None else cfg.app_env,
+        explicitly_configured=explicitly_configured,
+        db_sslrootcert=cfg.db_sslrootcert,
+    )
+    connect_args: dict[str, Any] = {}
+    query = parse_qs(urlsplit(safe_url).query, keep_blank_values=True)
+    if "sslrootcert" not in query and cfg.db_sslrootcert and cfg.db_sslrootcert.strip():
+        connect_args["sslrootcert"] = cfg.db_sslrootcert.strip()
+    return safe_url, connect_args
 
 
 def resolve_validated_database_url(
@@ -170,14 +259,8 @@ def resolve_validated_database_url(
     app_env: str | None = None,
 ) -> str:
     """Resolve and validate the effective runtime database URL without falling back across envs."""
-    cfg = settings if settings is not None else get_settings()
-    effective_url = url if url is not None else cfg.database_url
-    explicitly_configured = (url is not None) or ("database_url" in cfg.model_fields_set)
-    return validate_database_url(
-        effective_url,
-        app_env=app_env if app_env is not None else cfg.app_env,
-        explicitly_configured=explicitly_configured,
-    )
+    safe_url, _ = resolve_db_connect_args(url, settings=settings, app_env=app_env)
+    return safe_url
 
 
 def validate_auth_settings(

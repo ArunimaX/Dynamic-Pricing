@@ -34,7 +34,7 @@ ISSUER = f"https://login.microsoftonline.com/{TENANT_ID}/v2.0"
 JWKS_URI = f"https://login.microsoftonline.com/{TENANT_ID}/discovery/v2.0/keys"
 AUDIENCE = "api://uc4-dynamic-pricing"
 REQUIRED_SCOPE = "pricing.readwrite"
-PROD_DB_URL = "postgresql+psycopg://prod_svc:StrongProdSecret99@prod-db.internal:5432/uc4_prod"
+PROD_DB_URL = "postgresql+psycopg://prod_svc:StrongProdSecret99@prod-db.internal:5432/uc4_prod?sslmode=verify-full&sslrootcert=system"
 
 
 def _gen_rsa_keypair() -> tuple[Any, dict[str, Any]]:

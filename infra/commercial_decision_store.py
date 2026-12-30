@@ -400,7 +400,7 @@ def _decide_recommendation_in_tx(
             # Bind category authority to the locked recommendation and product.
             category = conn.execute(text("""
                 SELECT category FROM core.product
-                WHERE sku = :sku AND world_version = :wv FOR SHARE
+                WHERE sku = :sku AND world_version = :wv
             """), {"sku": row["sku"], "wv": row["world_version"]}).scalar_one_or_none()
             if category is None and row["world_version"] == "manual-intake":
                 category = row["category"]
@@ -454,7 +454,7 @@ def _decide_recommendation_in_tx(
                     stale_details.append(f"inventory ref {row['inventory_ref_id']} status={i_st!r} expires_at={i_exp}")
             if row.get("commodity_ref_id") is not None:
                 m_st = conn.execute(
-                    text("SELECT cost_status FROM commodity.cost_estimate WHERE estimate_id = :id FOR SHARE"),
+                    text("SELECT cost_status FROM commodity.cost_estimate WHERE estimate_id = :id"),
                     {"id": row["commodity_ref_id"]},
                 ).scalar()
                 if m_st != "ESTIMATE":
@@ -540,7 +540,7 @@ def _decide_recommendation_in_tx(
                         lane_row = conn.execute(text("""
                             SELECT is_active, lead_time_days, unit_transfer_cost, case_pack_units, max_capacity_units
                             FROM inventory.transfer_lane
-                            WHERE lane_id = :lid FOR SHARE
+                            WHERE lane_id = :lid
                         """), {"lid": lane_id}).mappings().first()
                         if lane_row is None or not bool(lane_row["is_active"]):
                             stale_reasons.append("STALE_TRANSFER_LANE")

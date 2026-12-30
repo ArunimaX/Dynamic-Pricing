@@ -268,7 +268,7 @@ def decide_recommendation(
             # Bind category authority to the locked recommendation and product.
             category = conn.execute(text("""
                 SELECT category FROM core.product
-                WHERE sku = :sku AND world_version = :wv FOR SHARE
+                WHERE sku = :sku AND world_version = :wv
             """), {"sku": row["sku"], "wv": row["world_version"]}).scalar_one_or_none()
             authorize_category(category)
         if row["status"] != "PENDING":

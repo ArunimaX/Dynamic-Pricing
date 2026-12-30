@@ -120,7 +120,11 @@ def test_05_production_and_staging_reject_demo_mode() -> None:
         with pytest.raises(AuthConfigError, match="forbidden"):
             validate_auth_settings(s)
         with pytest.raises(AuthConfigError):
-            create_app("postgresql+psycopg://unused/unused", app_env=env, auth_mode="demo")
+            create_app(
+                "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
+                app_env=env,
+                auth_mode="demo",
+            )
 
 
 def test_06_missing_env_defaults_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -147,7 +151,11 @@ def test_07_incomplete_and_unsafe_oidc_config_rejected() -> None:
 
 
 def test_08_no_silent_fallback_from_oidc_or_deny() -> None:
-    deny_app = create_app("postgresql+psycopg://unused/unused", app_env="production", auth_mode="deny")
+    deny_app = create_app(
+        "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
+        app_env="production",
+        auth_mode="deny",
+    )
     deny_client = TestClient(deny_app)
     r = deny_client.get("/api/me", headers={DEMO_HEADER: "demo.category.director"})
     assert r.status_code == 403
@@ -306,7 +314,7 @@ def test_24_oidc_mode_ignores_demo_header_and_hides_demo_list() -> None:
         "infra.settings.get_settings", return_value=settings
     ), patch("api.main.get_settings", return_value=settings):
         app = create_app(
-            "postgresql+psycopg://unused/unused",
+            "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
             app_env="production",
             auth_mode="oidc",
             jwks_cache=cache,
@@ -371,7 +379,7 @@ def test_27_legacy_get_routes_require_bearer_token_in_oidc_mode() -> None:
         "infra.settings.get_settings", return_value=settings
     ), patch("api.main.get_settings", return_value=settings):
         app = create_app(
-            "postgresql+psycopg://unused/unused",
+            "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
             app_env="production",
             auth_mode="oidc",
             jwks_cache=cache,
@@ -383,7 +391,11 @@ def test_27_legacy_get_routes_require_bearer_token_in_oidc_mode() -> None:
 
 
 def test_28_health_endpoint_remains_public() -> None:
-    app = create_app("postgresql+psycopg://unused/unused", app_env="production", auth_mode="deny")
+    app = create_app(
+        "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
+        app_env="production",
+        auth_mode="deny",
+    )
     client = TestClient(app)
     with patch("api.main.repo.health", return_value={"status": "ok"}):
         r = client.get("/api/health")
@@ -403,7 +415,11 @@ def test_auth_config_bootstrap_exposes_demo_list_only_in_demo_mode() -> None:
     }
 
     deny_client = TestClient(
-        create_app("postgresql+psycopg://unused/unused", app_env="production", auth_mode="deny")
+        create_app(
+            "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
+            app_env="production",
+            auth_mode="deny",
+        )
     )
     r_deny = deny_client.get("/api/auth/config")
     assert r_deny.status_code == 200
@@ -412,7 +428,11 @@ def test_auth_config_bootstrap_exposes_demo_list_only_in_demo_mode() -> None:
     settings = _oidc_settings()
     with patch("infra.settings.get_settings", return_value=settings):
         oidc_client = TestClient(
-            create_app("postgresql+psycopg://unused/unused", app_env="production", auth_mode="oidc")
+            create_app(
+                "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
+                app_env="production",
+                auth_mode="oidc",
+            )
         )
         r_oidc = oidc_client.get("/api/auth/config")
         assert r_oidc.status_code == 200
@@ -427,7 +447,7 @@ def test_29_existing_approval_authorization_unchanged() -> None:
         "infra.settings.get_settings", return_value=settings
     ), patch("api.main.get_settings", return_value=settings):
         app = create_app(
-            "postgresql+psycopg://unused/unused",
+            "postgresql+psycopg://unused/unused?sslmode=verify-full&sslrootcert=system",
             app_env="production",
             auth_mode="oidc",
             jwks_cache=cache,
