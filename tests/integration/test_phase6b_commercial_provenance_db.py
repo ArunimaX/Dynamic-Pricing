@@ -309,13 +309,26 @@ def test_db_05_12_14_immutability_consumer_link_and_historical_freeze(seeded_db)
                 "UPDATE commercial.recommendation SET status = 'PENDING' WHERE recommendation_id = :id"
             ), {"id": rec_id})
 
-    # Real store function: decide_recommendation REJECTED (PENDING -> REJECTED)
+    # Real store function: escalated sup_rec blocks pricing_manager rejection (SEC-006)
+    # and transitions PENDING -> REJECTED only under category_director authority.
+    assert sup_rec.escalation_required is True
+    with pytest.raises(commercial_decision_store.CommercialAuthorityError):
+        commercial_decision_store.decide_recommendation(
+            eng,
+            recommendation_id=sup_rec.recommendation_id,
+            outcome="REJECTED",
+            actor_id="demo.pricing.manager",
+            actor_role="pricing_manager",
+            reason="Manager cannot reject escalated recommendation",
+            shown_checksum=sup_rec.content_checksum,
+        )
+
     rej_res = commercial_decision_store.decide_recommendation(
         eng,
         recommendation_id=sup_rec.recommendation_id,
         outcome="REJECTED",
-        actor_id="demo.pricing.manager",
-        actor_role="pricing_manager",
+        actor_id="demo.category.director",
+        actor_role="category_director",
         reason="Rejected in Phase 6B.1 trigger verification",
         shown_checksum=sup_rec.content_checksum,
     )
