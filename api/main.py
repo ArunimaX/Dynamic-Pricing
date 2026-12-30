@@ -41,7 +41,7 @@ from infra.scoping import (
     summarize_by_key,
 )
 from infra.security import RateLimitMiddleware, SecurityHeadersMiddleware, install_error_handlers
-from infra.settings import get_settings, validate_auth_settings
+from infra.settings import get_settings, resolve_validated_database_url, validate_auth_settings
 
 
 def get_principal(request: Request) -> Principal:
@@ -57,10 +57,12 @@ def create_app(
     jwks_cache: Any = None,
 ) -> FastAPI:
     """App factory: tests pass the test database URL; normal runs use DATABASE_URL."""
-    # Fail closed at startup on invalid APP_ENV / AUTH_MODE or incomplete OIDC configuration.
+    # Fail closed at startup on invalid APP_ENV / AUTH_MODE, OIDC config, or DATABASE_URL.
     resolved_env, resolved_mode = validate_auth_settings(app_env=app_env, auth_mode=auth_mode)
-
     cfg = get_settings()
+    validated_db_url = resolve_validated_database_url(
+        db_url, settings=cfg, app_env=resolved_env
+    )
     app = FastAPI(title="UC4 Pricing Cockpit API", version="1.2.0")
     install_error_handlers(app)
     app.add_middleware(
@@ -81,7 +83,7 @@ def create_app(
     app.add_middleware(SecurityHeadersMiddleware)
 
     def engine():
-        return get_engine(db_url)
+        return get_engine(validated_db_url)
 
     def _principal_dep(request: Request) -> Principal:
         return resolve_principal(

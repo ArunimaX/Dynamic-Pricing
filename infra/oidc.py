@@ -22,7 +22,7 @@ import jwt
 from jwt import InvalidTokenError
 from jwt.algorithms import RSAAlgorithm
 
-from infra.settings import Settings
+from infra.settings import AuthConfigError, STAGING_OR_PROD_ENVS, Settings, parse_oidc_category_map
 
 ALLOWED_JWT_ALGORITHMS: tuple[str, ...] = ("RS256",)
 
@@ -157,22 +157,33 @@ def _load_role_map(settings: Settings) -> dict[str, str]:
 
 
 def _load_category_scope(settings: Settings, *, oid: str, role: str) -> frozenset[str] | None:
+    """Resolve authoritative server-side category scope for an OIDC principal.
+
+    Fail-closed security semantics (SEC-001):
+    - Missing `OIDC_CATEGORY_MAP_JSON` raises HTTP 503 in staging/production, and returns
+      an empty scope (`frozenset()`) in development/testing (never unrestricted `None`).
+    - Unmapped `oid` and unmapped `role` receive `frozenset()` (zero categories), NEVER `None`.
+    - Unrestricted access (`None`) is granted ONLY when `*` or `["*"]` is explicitly
+      configured for that `oid` or internal `role` in `OIDC_CATEGORY_MAP_JSON`.
+    """
     raw = settings.oidc_category_map_json
+    env = (settings.app_env or "").strip().lower()
     if not raw or not raw.strip():
-        return None
+        if env in STAGING_OR_PROD_ENVS:
+            raise OIDCAuthError(503, "server category mapping configuration is required")
+        return frozenset()
     try:
-        parsed = json.loads(raw)
-    except Exception as exc:  # noqa: BLE001
+        mapping = parse_oidc_category_map(raw)
+    except AuthConfigError as exc:
         raise OIDCAuthError(503, "server category mapping configuration is invalid") from exc
-    if not isinstance(parsed, dict):
-        raise OIDCAuthError(503, "server category mapping configuration is invalid")
+
     # Priority: explicit per-oid mapping, then per-role mapping.
-    entry = parsed.get(oid) if oid in parsed else parsed.get(role)
-    if entry is None:
-        return None
-    if not isinstance(entry, list) or not all(isinstance(x, str) and x.strip() for x in entry):
-        raise OIDCAuthError(503, "server category mapping entry is invalid")
-    return frozenset(x.strip() for x in entry)
+    # Absent keys fail closed (`frozenset()`), never unrestricted `None`.
+    if oid in mapping:
+        return mapping[oid]
+    if role in mapping:
+        return mapping[role]
+    return frozenset()
 
 
 def verify_entra_jwt(
@@ -222,9 +233,13 @@ def verify_entra_jwt(
     if not isinstance(tid, str) or tid.strip().lower() != expected_tenant:
         raise OIDCAuthError(401, "bearer token tenant mismatch")
 
-    # Verify required delegated scope when configured.
+    # Verify required delegated scope (mandatory in staging/production via validate_auth_settings).
     req_scope = (settings.oidc_required_scope or "").strip()
-    if req_scope:
+    env = (settings.app_env or "").strip().lower()
+    if not req_scope:
+        if env in STAGING_OR_PROD_ENVS:
+            raise OIDCAuthError(503, "server OIDC required scope is not configured")
+    else:
         raw_scp = claims.get("scp")
         scopes = set(raw_scp.split()) if isinstance(raw_scp, str) else set()
         if req_scope not in scopes:

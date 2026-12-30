@@ -1,7 +1,8 @@
 """All configuration comes from environment variables / the .env file (never hard-coded)."""
 from functools import lru_cache
+import json
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -9,10 +10,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
 VALID_AUTH_MODES = frozenset({"demo", "deny", "oidc"})
+STAGING_OR_PROD_ENVS = frozenset({"staging", "production"})
+DEV_DEFAULT_DB_PASSWORD = "uc4_local_dev"
+ALLOWED_INTERNAL_ROLES = frozenset({
+    "employee_contributor",
+    "pricing_manager",
+    "category_director",
+    "viewer",
+})
 
 
 class AuthConfigError(ValueError):
-    """Raised when APP_ENV / AUTH_MODE / OIDC configuration is invalid or unsafe."""
+    """Raised when APP_ENV / AUTH_MODE / OIDC / DATABASE_URL configuration is invalid or unsafe."""
 
 
 class Settings(BaseSettings):
@@ -46,7 +55,7 @@ class Settings(BaseSettings):
     oidc_http_timeout_seconds: float = 5.0
     # Optional JSON maps (server-controlled ONLY, never from request):
     # - oidc_role_map_json: {"<entra_app_role>": "pricing_manager"|"category_director"|"viewer"}
-    # - oidc_category_map_json: {"<oid_or_role>": ["cooking_oils", ...]}
+    # - oidc_category_map_json: {"<oid_or_role>": ["cooking_oils", ...] | "*"}
     oidc_role_map_json: str | None = None
     oidc_category_map_json: str | None = None
 
@@ -68,6 +77,107 @@ def _is_https_url(value: str | None) -> bool:
         return False
     parsed = urlparse(value.strip())
     return parsed.scheme == "https" and bool(parsed.netloc)
+
+
+def parse_oidc_category_map(raw: str | None) -> dict[str, frozenset[str] | None]:
+    """Parse and validate server-side OIDC category assignments cleanly.
+
+    Supported entry values:
+    - `"*"` or `["*"]` -> `None` (explicit wildcard / unrestricted access)
+    - list of non-empty category strings (empty `[]` allowed) -> `frozenset[str]`
+
+    Missing keys and unknown values are never expanded into wildcards.
+    """
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise AuthConfigError("OIDC_CATEGORY_MAP_JSON must be valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise AuthConfigError("OIDC_CATEGORY_MAP_JSON must be a JSON object")
+
+    out: dict[str, frozenset[str] | None] = {}
+    for key, val in parsed.items():
+        if not isinstance(key, str) or not key.strip():
+            raise AuthConfigError("OIDC_CATEGORY_MAP_JSON keys must be non-empty strings")
+        k = key.strip()
+        if val == "*" or val == ["*"]:
+            out[k] = None
+            continue
+        if isinstance(val, list) and all(isinstance(x, str) and x.strip() for x in val):
+            cleaned = [x.strip() for x in val]
+            if "*" in cleaned:
+                raise AuthConfigError(
+                    "OIDC_CATEGORY_MAP_JSON cannot mix '*' wildcard with specific categories"
+                )
+            out[k] = frozenset(cleaned)
+            continue
+        raise AuthConfigError(
+            "OIDC_CATEGORY_MAP_JSON values must be '*', ['*'], or a list of category strings"
+        )
+    return out
+
+
+def validate_database_url(
+    url: str | None,
+    *,
+    app_env: str | None = None,
+    explicitly_configured: bool = True,
+) -> str:
+    """Validate database URL shape and forbid missing/dev-default creds in staging/production.
+
+    Never echoes the raw URL or embedded credentials in exception messages.
+    """
+    env = (app_env if app_env is not None else get_settings().app_env).strip().lower()
+    if env not in VALID_APP_ENVS:
+        raise AuthConfigError(
+            f"invalid APP_ENV {env!r}; expected one of {sorted(VALID_APP_ENVS)}"
+        )
+
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise AuthConfigError("DATABASE_URL must be configured and non-empty")
+
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError as exc:
+        raise AuthConfigError("DATABASE_URL is not a valid database URI") from exc
+
+    scheme = (parsed.scheme or "").lower()
+    if not scheme.startswith("postgresql") or not parsed.hostname or not parsed.path.lstrip("/"):
+        raise AuthConfigError(
+            "DATABASE_URL must be a valid PostgreSQL URI with host and database name"
+        )
+
+    if env in STAGING_OR_PROD_ENVS:
+        if not explicitly_configured:
+            raise AuthConfigError(
+                f"DATABASE_URL must be explicitly configured when APP_ENV={env!r}"
+            )
+        if unquote(parsed.password or "") == DEV_DEFAULT_DB_PASSWORD:
+            raise AuthConfigError(
+                f"development default database credentials are forbidden when APP_ENV={env!r}"
+            )
+
+    return cleaned
+
+
+def resolve_validated_database_url(
+    url: str | None = None,
+    *,
+    settings: Settings | None = None,
+    app_env: str | None = None,
+) -> str:
+    """Resolve and validate the effective runtime database URL without falling back across envs."""
+    cfg = settings if settings is not None else get_settings()
+    effective_url = url if url is not None else cfg.database_url
+    explicitly_configured = (url is not None) or ("database_url" in cfg.model_fields_set)
+    return validate_database_url(
+        effective_url,
+        app_env=app_env if app_env is not None else cfg.app_env,
+        explicitly_configured=explicitly_configured,
+    )
 
 
 def validate_auth_settings(
@@ -95,7 +205,7 @@ def validate_auth_settings(
         )
 
     # Hard block: demo mode MUST NEVER run in staging or production.
-    if env in {"staging", "production"} and mode == "demo":
+    if env in STAGING_OR_PROD_ENVS and mode == "demo":
         raise AuthConfigError(
             f"unsafe configuration: AUTH_MODE='demo' is forbidden when APP_ENV={env!r}"
         )
@@ -111,6 +221,11 @@ def validate_auth_settings(
             )
             if not val or not val.strip()
         ]
+        if env in STAGING_OR_PROD_ENVS:
+            if not cfg.oidc_required_scope or not cfg.oidc_required_scope.strip():
+                missing.append("OIDC_REQUIRED_SCOPE")
+            if not cfg.oidc_category_map_json or not cfg.oidc_category_map_json.strip():
+                missing.append("OIDC_CATEGORY_MAP_JSON")
         if missing:
             raise AuthConfigError(
                 f"incomplete OIDC configuration for AUTH_MODE='oidc': missing {', '.join(missing)}"
@@ -129,6 +244,9 @@ def validate_auth_settings(
             raise AuthConfigError(
                 "OIDC_ISSUER must contain the configured OIDC_TENANT_ID"
             )
+
+        if cfg.oidc_category_map_json and cfg.oidc_category_map_json.strip():
+            parse_oidc_category_map(cfg.oidc_category_map_json)
 
     return env, mode
 

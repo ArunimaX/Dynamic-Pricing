@@ -52,6 +52,12 @@ def _oidc_settings(**overrides: Any) -> Settings:
         "oidc_issuer": ISSUER,
         "oidc_jwks_uri": JWKS_URI,
         "oidc_required_scope": REQUIRED_SCOPE,
+        "oidc_category_map_json": json.dumps({
+            "category_director": "*",
+            "pricing_manager": "*",
+            "employee_contributor": ["cooking_oils", "snacks"],
+            "viewer": ["cooking_oils"],
+        }),
     }
     defaults.update(overrides)
     return Settings(_env_file=None, **defaults)

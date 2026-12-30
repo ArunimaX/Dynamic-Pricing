@@ -8,9 +8,11 @@ from functools import lru_cache
 
 from sqlalchemy import Engine, create_engine
 
-from infra.settings import get_settings
+from infra.settings import get_settings, resolve_validated_database_url
 
 
 @lru_cache
 def get_engine(url: str | None = None) -> Engine:
-    return create_engine(url or get_settings().database_url, pool_pre_ping=True, future=True)
+    settings = get_settings()
+    safe_url = resolve_validated_database_url(url, settings=settings)
+    return create_engine(safe_url, pool_pre_ping=True, future=True)
