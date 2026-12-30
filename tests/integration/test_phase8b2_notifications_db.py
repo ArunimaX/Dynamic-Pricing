@@ -13,8 +13,9 @@ Verifies:
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -68,6 +69,7 @@ def _clean_collab_state(notif_engine):
     with notif_engine.begin() as conn:
         actual = conn.execute(text("SELECT current_database()")).scalar()
         assert actual not in FORBIDDEN_DBS
+        conn.execute(text("DELETE FROM collaboration.notification_receipt"))
         conn.execute(text("DELETE FROM collaboration.notification"))
         conn.execute(text("DELETE FROM collaboration.team_escalation"))
         conn.execute(text("DELETE FROM collaboration.submission_comment"))
@@ -266,3 +268,102 @@ def test_cross_category_and_empty_scope_notification_isolation(app_factory, noti
             {"nid": UUID(snk_notif["notification_id"])},
         ).scalar_one()
     assert read_at is None
+
+
+def test_broadcast_per_recipient_receipts_two_managers_concurrency_and_restart(notif_engine):
+    url = _safe_test_url()
+    mgr_a = Principal("simulated:test.oils.manager.a", "pricing_manager", frozenset({"cooking_oils"}), simulated=True)
+    mgr_b = Principal("simulated:test.oils.manager.b", "pricing_manager", frozenset({"cooking_oils"}), simulated=True)
+    snacks_mgr = Principal("simulated:test.snacks.manager", "pricing_manager", frozenset({"snacks"}), simulated=True)
+    empty_mgr = Principal("simulated:test.empty.manager", "pricing_manager", frozenset(), simulated=True)
+
+    def _client(principal: Principal) -> TestClient:
+        app = create_app(db_url=url)
+        app.dependency_overrides[get_principal] = lambda: principal
+        return TestClient(app)
+
+    nid = uuid4()
+    with notif_engine.begin() as conn:
+        # Deliberately populate legacy shared notification.read_at on a broadcast row:
+        # Stage 2.1 MUST ignore it and treat missing per-user receipts as unread!
+        conn.execute(
+            text(
+                """
+                INSERT INTO collaboration.notification
+                  (notification_id, recipient_role, recipient_actor_id, category, event_type,
+                   target_type, target_id, title, detail, read_at)
+                VALUES
+                  (:nid, 'pricing_manager', NULL, 'cooking_oils', 'SUBMISSION_SUBMITTED',
+                   'submission', :tid, 'Broadcast oils note', 'Two managers must track independent read state.', now())
+                """
+            ),
+            {"nid": nid, "tid": str(uuid4())},
+        )
+
+    # 1. Both managers retrieve notification and see it UNREAD (despite legacy shared read_at)
+    with _client(mgr_a) as ca, _client(mgr_b) as cb:
+        ra0 = ca.get("/api/workflow-notifications").json()
+        rb0 = cb.get("/api/workflow-notifications").json()
+        assert ra0["unread_count"] == 1 and rb0["unread_count"] == 1
+        assert ra0["items"][0]["notification_id"] == str(nid)
+        assert ra0["items"][0]["read_at"] is None
+        assert rb0["items"][0]["read_at"] is None
+
+        # Cross-category and empty-scope fail closed (404 anti-IDOR)
+        with _client(snacks_mgr) as cs, _client(empty_mgr) as ce:
+            assert cs.get("/api/workflow-notifications").json()["items"] == []
+            assert cs.post(f"/api/workflow-notifications/{nid}/read").status_code == 404
+            assert ce.get("/api/workflow-notifications").json()["items"] == []
+            assert ce.post(f"/api/workflow-notifications/{nid}/read").status_code == 404
+
+        # 2. Manager A marks it as read (concurrent duplicate calls create ONLY 1 receipt)
+        def _mark_a(_: int) -> str:
+            with _client(mgr_a) as c:
+                r = c.post(f"/api/workflow-notifications/{nid}/read")
+                assert r.status_code == 200, r.text
+                return r.json()["read_at"]
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            ts_a_list = list(pool.map(_mark_a, range(4)))
+        assert len(set(ts_a_list)) == 1
+        ts_a = ts_a_list[0]
+
+        # 3. Manager A sees READ (unread=0); Manager B STILL sees UNREAD (unread=1)!
+        ra1 = ca.get("/api/workflow-notifications").json()
+        rb1 = cb.get("/api/workflow-notifications").json()
+        assert ra1["unread_count"] == 0
+        assert ra1["items"][0]["read_at"] == ts_a
+        assert rb1["unread_count"] == 1
+        assert rb1["items"][0]["read_at"] is None
+
+        # Repeated call for Manager A preserves original read_at
+        assert ca.post(f"/api/workflow-notifications/{nid}/read").json()["read_at"] == ts_a
+
+    # 4. Concurrent mark-as-read by Manager B and another distinct actor succeed with separate receipts
+    mgr_c = Principal("simulated:test.oils.manager.c", "pricing_manager", frozenset({"cooking_oils"}), simulated=True)
+
+    def _mark_actor(p: Principal) -> str:
+        with _client(p) as c:
+            r = c.post(f"/api/workflow-notifications/{nid}/read")
+            assert r.status_code == 200, r.text
+            return r.json()["read_at"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ts_b, ts_c = list(pool.map(_mark_actor, [mgr_b, mgr_c]))
+    assert ts_b is not None and ts_c is not None
+
+    # 5. Simulate API restart: every manager retains their own exact receipt timestamp
+    with _client(mgr_a) as ca2, _client(mgr_b) as cb2, _client(mgr_c) as cc2:
+        assert ca2.get("/api/workflow-notifications").json()["items"][0]["read_at"] == ts_a
+        assert ca2.get("/api/workflow-notifications").json()["unread_count"] == 0
+        assert cb2.get("/api/workflow-notifications").json()["items"][0]["read_at"] == ts_b
+        assert cb2.get("/api/workflow-notifications").json()["unread_count"] == 0
+        assert cc2.get("/api/workflow-notifications").json()["items"][0]["read_at"] == ts_c
+        assert cc2.get("/api/workflow-notifications").json()["unread_count"] == 0
+
+    with notif_engine.connect() as conn:
+        receipt_count = conn.execute(
+            text("SELECT count(*) FROM collaboration.notification_receipt WHERE notification_id = :nid"),
+            {"nid": nid},
+        ).scalar_one()
+        assert receipt_count == 3

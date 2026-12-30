@@ -86,6 +86,40 @@ test.describe("Phase 8A-1 real browser-to-PostgreSQL four-role CT", () => {
     await page.getByRole("button", { name: "Submit for Pricing Review" }).first().click();
     await expect(page.getByRole("status").filter({ hasText: /Submission successful/ })).toBeVisible();
 
+    // Oils Manager (Manager A) marks broadcast "New submission" read; Pricing Manager (Manager B) still sees it unread
+    await page.goto("/#/notifications", { waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.oils.manager");
+    const mgrANewRow = page
+      .getByLabel("Workflow notifications")
+      .locator("li", { hasText: TITLE_V2 })
+      .filter({ hasText: "New submission" })
+      .first();
+    await expect(mgrANewRow).toBeVisible();
+    await expect(mgrANewRow).toHaveAttribute("data-read-state", "unread");
+    await mgrANewRow.getByRole("button", { name: "Mark as read" }).click();
+    await expect(mgrANewRow).toHaveAttribute("data-read-state", "read");
+
+    await switchDemoUser(page, "demo.pricing.manager");
+    const mgrBNewRow = page
+      .getByLabel("Workflow notifications")
+      .locator("li", { hasText: TITLE_V2 })
+      .filter({ hasText: "New submission" })
+      .first();
+    await expect(mgrBNewRow).toBeVisible();
+    await expect(mgrBNewRow).toHaveAttribute("data-read-state", "unread");
+    await mgrBNewRow.getByRole("button", { name: "Mark as read" }).click();
+    await expect(mgrBNewRow).toHaveAttribute("data-read-state", "read");
+
+    await page.reload({ waitUntil: "networkidle" });
+    await switchDemoUser(page, "demo.oils.manager");
+    await expect(
+      page.getByLabel("Workflow notifications").locator("li", { hasText: TITLE_V2 }).filter({ hasText: "New submission" }).first(),
+    ).toHaveAttribute("data-read-state", "read");
+    await switchDemoUser(page, "demo.pricing.manager");
+    await expect(
+      page.getByLabel("Workflow notifications").locator("li", { hasText: TITLE_V2 }).filter({ hasText: "New submission" }).first(),
+    ).toHaveAttribute("data-read-state", "read");
+
     // Oils Manager sees cooking_oils submission, NOT snacks
     await page.goto("/#/review-queue", { waitUntil: "networkidle" });
     await switchDemoUser(page, "demo.oils.manager");

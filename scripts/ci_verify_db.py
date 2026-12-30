@@ -29,6 +29,7 @@ REQUIRED_COLLAB_TABLES = frozenset({
     "submission_transition",
     "team_escalation",
     "notification",
+    "notification_receipt",
 })
 
 
@@ -74,7 +75,13 @@ def cmd_schema(url: str, expected_db: str | None, check_idempotent: bool) -> dic
         indexes = set(conn.execute(text(
             "SELECT indexname FROM pg_indexes WHERE schemaname = 'collaboration'"
         )).scalars().all())
-        for idx in ("uq_collab_open_escalation_rec", "ix_collab_sub_author", "ix_collab_sub_cat_status", "ix_collab_notif_recipient"):
+        for idx in (
+            "uq_collab_open_escalation_rec",
+            "ix_collab_sub_author",
+            "ix_collab_sub_cat_status",
+            "ix_collab_notif_recipient",
+            "ix_collab_notif_receipt_actor",
+        ):
             if idx not in indexes:
                 raise AssertionError(f"Missing required index: {idx}")
 
@@ -82,8 +89,8 @@ def cmd_schema(url: str, expected_db: str | None, check_idempotent: bool) -> dic
             SELECT count(*) FROM information_schema.table_constraints
             WHERE constraint_schema = 'collaboration' AND constraint_type = 'FOREIGN KEY'
         """)).scalar() or 0)
-        if fk_count < 4:
-            raise AssertionError(f"Expected >= 4 collaboration foreign keys, found {fk_count}")
+        if fk_count < 5:
+            raise AssertionError(f"Expected >= 5 collaboration foreign keys, found {fk_count}")
 
         triggers = dict(conn.execute(text("""
             SELECT tgname, tgenabled FROM pg_trigger

@@ -6,7 +6,7 @@
   - Never modifies `.env`, `uc4`, `uc4_demo`, or `uc4_provenance_demo`.
   - Ensures PostgreSQL (`uc4-postgres`) is running and healthy.
   - Provisions `uc4_collaboration_demo` if absent (cloning `uc4_provenance_demo` if present,
-    or creating a fresh DB + loading mockworld), applies pending migrations 001-024,
+    or creating a fresh DB + loading mockworld), applies pending migrations 001-025,
     and verifies schema, foreign keys, immutability triggers, and audit chain.
   - Starts FastAPI (`APP_ENV=development`, `AUTH_MODE=demo`) on http://127.0.0.1:8000
     and Vite (`VITE_AUTH_MODE=demo`) on http://localhost:5173 (no Entra ID required).
@@ -82,7 +82,7 @@ foreach ($i in 1..30) {
 if (-not $pgOk) { Fail "PostgreSQL did not become healthy." }
 Write-Host "  uc4-postgres healthy"
 
-Step 3 "Provisioning and verifying uc4_collaboration_demo (migrations 001-024)"
+Step 3 "Provisioning and verifying uc4_collaboration_demo (migrations 001-025)"
 $TargetDb = "uc4_collaboration_demo"
 $exists = (docker exec uc4-postgres psql -U uc4 -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$TargetDb'").Trim()
 if ($exists -ne "1") {

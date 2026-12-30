@@ -67,6 +67,7 @@ def _clean_collab_state(collab_engine):
     with collab_engine.begin() as conn:
         actual = conn.execute(text("SELECT current_database()")).scalar()
         assert actual not in FORBIDDEN_DBS
+        conn.execute(text("DELETE FROM collaboration.notification_receipt"))
         conn.execute(text("DELETE FROM collaboration.notification"))
         conn.execute(text("DELETE FROM collaboration.team_escalation"))
         conn.execute(text("DELETE FROM collaboration.submission_comment"))
@@ -89,6 +90,7 @@ def test_schema_constraints_and_partial_unique_index(collab_engine):
             "submission_transition",
             "team_escalation",
             "notification",
+            "notification_receipt",
         }
         indexes = set(conn.execute(text(
             "SELECT indexname FROM pg_indexes WHERE schemaname = 'collaboration'"
@@ -97,6 +99,7 @@ def test_schema_constraints_and_partial_unique_index(collab_engine):
         assert "ix_collab_sub_author" in indexes
         assert "ix_collab_sub_cat_status" in indexes
         assert "ix_collab_notif_recipient" in indexes
+        assert "ix_collab_notif_receipt_actor" in indexes
 
 
 # ---------------------------------------------------------------------------

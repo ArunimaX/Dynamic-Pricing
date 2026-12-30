@@ -1436,6 +1436,7 @@ export interface WorkflowNotification {
   title: string;
   detail: string;
   created_at: string;
+  /** Effective read timestamp for the authenticated principal (direct read_at or per-user receipt). */
   read_at: string | null;
 }
 

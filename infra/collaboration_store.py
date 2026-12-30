@@ -1005,20 +1005,26 @@ def decide_team_escalation(
     return {**receipt, "escalation_id": str(escalation_id), "escalation_status": outcome}
 
 
-def _notification_scope_clause(principal: Principal, params: dict[str, Any]) -> str | None:
+def _notification_scope_clause(
+    principal: Principal,
+    params: dict[str, Any],
+    *,
+    alias: str = "",
+) -> str | None:
     """Build recipient + category WHERE clause for workflow notifications.
 
     Returns None when the principal has an explicitly empty category scope (fail closed).
     """
+    prefix = f"{alias}." if alias else ""
     clauses = [
-        "(recipient_actor_id = :aid OR (recipient_actor_id IS NULL AND recipient_role = :role))"
+        f"({prefix}recipient_actor_id = :aid OR ({prefix}recipient_actor_id IS NULL AND {prefix}recipient_role = :role))"
     ]
     params["aid"] = principal.actor_id
     params["role"] = principal.role
     if principal.allowed_categories is not None:
         if not principal.allowed_categories:
             return None
-        clauses.append("(category IS NULL OR category = ANY(:cats))")
+        clauses.append(f"({prefix}category IS NULL OR {prefix}category = ANY(:cats))")
         params["cats"] = sorted(principal.allowed_categories)
     return " AND ".join(clauses)
 
@@ -1029,24 +1035,58 @@ def list_workflow_notifications(
     principal: Principal,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Return ONLY notifications targeted at this actor or role within allowed categories."""
+    """Return ONLY notifications targeted at this actor or role within allowed categories.
+
+    Read state semantics:
+    - Direct-recipient rows (`recipient_actor_id IS NOT NULL`) use `notification.read_at`.
+    - Role-broadcast rows (`recipient_actor_id IS NULL`) use ONLY this principal's row in
+      `collaboration.notification_receipt` (missing receipt = unread; legacy shared
+      `notification.read_at` is intentionally ignored).
+    """
     params: dict[str, Any] = {"limit": limit}
-    where = _notification_scope_clause(principal, params)
+    where = _notification_scope_clause(principal, params, alias="n")
     if where is None:
         return {"items": [], "limit": limit, "unread_count": 0, "total": 0}
+    eff_read = "CASE WHEN n.recipient_actor_id IS NOT NULL THEN n.read_at ELSE r.read_at END"
     with engine.connect() as conn:
         rows = conn.execute(
             text(
-                f"SELECT * FROM collaboration.notification "
-                f"WHERE {where} ORDER BY created_at DESC, notification_id DESC LIMIT :limit"
+                f"""
+                SELECT
+                    n.notification_id,
+                    n.recipient_role,
+                    n.recipient_actor_id,
+                    n.category,
+                    n.event_type,
+                    n.target_type,
+                    n.target_id,
+                    n.title,
+                    n.detail,
+                    n.created_at,
+                    {eff_read} AS read_at
+                FROM collaboration.notification n
+                LEFT JOIN collaboration.notification_receipt r
+                  ON r.notification_id = n.notification_id
+                 AND r.recipient_actor_id = :aid
+                WHERE {where}
+                ORDER BY n.created_at DESC, n.notification_id DESC
+                LIMIT :limit
+                """
             ),
             params,
         ).mappings().all()
         counts = conn.execute(
             text(
-                f"SELECT count(*) AS total, "
-                f"count(*) FILTER (WHERE read_at IS NULL) AS unread_count "
-                f"FROM collaboration.notification WHERE {where}"
+                f"""
+                SELECT
+                    count(*) AS total,
+                    count(*) FILTER (WHERE ({eff_read}) IS NULL) AS unread_count
+                FROM collaboration.notification n
+                LEFT JOIN collaboration.notification_receipt r
+                  ON r.notification_id = n.notification_id
+                 AND r.recipient_actor_id = :aid
+                WHERE {where}
+                """
             ),
             params,
         ).mappings().one()
@@ -1064,27 +1104,77 @@ def mark_workflow_notification_read(
     principal: Principal,
     notification_id: UUID,
 ) -> dict[str, Any]:
-    """Atomically and idempotently mark a recipient-owned notification as read.
+    """Atomically and idempotently record read state for the authenticated principal.
+
+    - Direct-recipient rows update `collaboration.notification.read_at` via COALESCE.
+    - Role-broadcast rows upsert an independent per-actor row in
+      `collaboration.notification_receipt` (never mutating shared `notification.read_at`
+      or any other actor's receipt).
 
     Raises CollabNotFound (HTTP 404, anti-IDOR) when the notification does not exist
-    or does not belong to the authenticated principal within their authorized categories.
+    or is outside the principal's recipient/role/category scope.
     """
+    actor_id = (principal.actor_id or "").strip()
+    if not actor_id:
+        raise CollabForbidden("authenticated actor identity is required")
+
     params: dict[str, Any] = {"nid": notification_id}
-    where = _notification_scope_clause(principal, params)
+    where = _notification_scope_clause(principal, params, alias="n")
     if where is None:
         raise CollabNotFound("notification not found")
+
     with engine.begin() as conn:
-        row = conn.execute(
+        target = conn.execute(
             text(
                 f"""
-                UPDATE collaboration.notification
-                SET read_at = COALESCE(read_at, now())
-                WHERE notification_id = :nid AND {where}
-                RETURNING *
+                SELECT n.*
+                FROM collaboration.notification n
+                WHERE n.notification_id = :nid AND {where}
                 """
             ),
             params,
         ).mappings().first()
-    if row is None:
-        raise CollabNotFound("notification not found")
-    return _serialize_row(row)
+        if target is None:
+            raise CollabNotFound("notification not found")
+
+        if target["recipient_actor_id"] is not None:
+            updated = conn.execute(
+                text(
+                    """
+                    UPDATE collaboration.notification
+                    SET read_at = COALESCE(read_at, now())
+                    WHERE notification_id = :nid
+                      AND recipient_actor_id = :aid
+                    RETURNING *
+                    """
+                ),
+                {"nid": notification_id, "aid": actor_id},
+            ).mappings().first()
+            if updated is None:
+                raise CollabNotFound("notification not found")
+            return _serialize_row(updated)
+
+        # Role-broadcast notification: record an independent per-recipient receipt.
+        conn.execute(
+            text(
+                """
+                INSERT INTO collaboration.notification_receipt
+                    (notification_id, recipient_actor_id, read_at)
+                VALUES (:nid, :aid, now())
+                ON CONFLICT (notification_id, recipient_actor_id) DO NOTHING
+                """
+            ),
+            {"nid": notification_id, "aid": actor_id},
+        )
+        receipt = conn.execute(
+            text(
+                """
+                SELECT read_at FROM collaboration.notification_receipt
+                WHERE notification_id = :nid AND recipient_actor_id = :aid
+                """
+            ),
+            {"nid": notification_id, "aid": actor_id},
+        ).mappings().one()
+        out = _serialize_row(target)
+        out["read_at"] = receipt["read_at"].isoformat() if hasattr(receipt["read_at"], "isoformat") else receipt["read_at"]
+        return out

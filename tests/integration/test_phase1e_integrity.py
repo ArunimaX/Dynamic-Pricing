@@ -689,6 +689,7 @@ def test_migration_003_upgrades_v1_and_preserves_history(seeded_db):
         "022_promotion_full_immutability.sql",
         "023_promotion_portfolios.sql",
         "024_employee_submissions_and_team_review.sql",
+        "025_notification_recipient_receipts.sql",
     ]
 
     # Read after upgrade: legacy record readable, history preserved, audit chain valid

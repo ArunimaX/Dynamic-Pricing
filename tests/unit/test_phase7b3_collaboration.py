@@ -408,9 +408,9 @@ def test_mark_workflow_notification_read_auth_validation_and_anti_idor(demo_clie
         cstore.mark_workflow_notification_read(mock_eng, principal=empty_mgr, notification_id=UUID(nid))
     mock_eng.begin.assert_not_called()
 
-    # Valid recipient mark-as-read calls store with COALESCE(read_at, now()) idempotency
+    # Valid direct-recipient mark-as-read updates notification.read_at via COALESCE
     mock_conn = MagicMock()
-    mock_conn.execute.return_value.mappings.return_value.first.return_value = {
+    direct_row = {
         "notification_id": UUID(nid),
         "recipient_actor_id": "simulated:demo.employee",
         "recipient_role": None,
@@ -423,16 +423,44 @@ def test_mark_workflow_notification_read_auth_validation_and_anti_idor(demo_clie
         "created_at": "2026-12-29T00:00:00+00:00",
         "read_at": "2026-12-29T01:00:00+00:00",
     }
+    mock_conn.execute.return_value.mappings.return_value.first.side_effect = [direct_row, direct_row]
     mock_eng.begin.return_value.__enter__.return_value = mock_conn
     res = cstore.mark_workflow_notification_read(
         mock_eng, principal=DEMO_PRINCIPALS["demo.employee"], notification_id=UUID(nid)
     )
     assert res["notification_id"] == nid
     assert res["read_at"] == "2026-12-29T01:00:00+00:00"
-    sql_text = str(mock_conn.execute.call_args.args[0])
-    assert "COALESCE(read_at, now())" in sql_text
-    assert "recipient_actor_id = :aid" in sql_text
-    assert "category = ANY(:cats)" in sql_text
+    update_sql = str(mock_conn.execute.call_args_list[1].args[0])
+    assert "UPDATE collaboration.notification" in update_sql
+    assert "COALESCE(read_at, now())" in update_sql
+
+    # Valid role-broadcast mark-as-read upserts into collaboration.notification_receipt
+    mock_conn_bc = MagicMock()
+    bc_row = {
+        "notification_id": UUID(nid),
+        "recipient_actor_id": None,
+        "recipient_role": "pricing_manager",
+        "category": "cooking_oils",
+        "event_type": "SUBMISSION_SUBMITTED",
+        "target_type": "submission",
+        "target_id": "sub-1",
+        "title": "New observation",
+        "detail": "Submitted",
+        "created_at": "2026-12-29T00:00:00+00:00",
+        "read_at": None,
+    }
+    mock_conn_bc.execute.return_value.mappings.return_value.first.return_value = bc_row
+    mock_conn_bc.execute.return_value.mappings.return_value.one.return_value = {
+        "read_at": "2026-12-29T02:00:00+00:00",
+    }
+    mock_eng.begin.return_value.__enter__.return_value = mock_conn_bc
+    res_bc = cstore.mark_workflow_notification_read(
+        mock_eng, principal=DEMO_PRINCIPALS["demo.oils.manager"], notification_id=UUID(nid)
+    )
+    assert res_bc["read_at"] == "2026-12-29T02:00:00+00:00"
+    sqls = [str(c.args[0]) for c in mock_conn_bc.execute.call_args_list]
+    assert any("INSERT INTO collaboration.notification_receipt" in s and "ON CONFLICT" in s for s in sqls)
+    assert not any("UPDATE collaboration.notification" in s for s in sqls)
 
 
 def test_deny_mode_blocks_mark_notification_read(monkeypatch):
