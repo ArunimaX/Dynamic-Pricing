@@ -573,13 +573,11 @@ def evaluate_approvability(
 
 
 # ------------------------------------------------------------------ reads
-def health(engine: Engine) -> dict[str, Any]:
+def readiness(engine: Engine) -> dict[str, str]:
+    """Minimal operational readiness check without disclosing business data."""
     with engine.connect() as conn:
-        conn.execute(text("SELECT 1"))
-        latest = conn.execute(text("SELECT max(price_date) FROM facts.competitor_price")).scalar()
-        pending = conn.execute(text("SELECT count(*) FROM recs.recommendation WHERE status='PENDING'")).scalar()
-    return {"status": "ok", "database": "ok", "latest_data_date": latest and latest.isoformat(),
-            "pending_recommendations": pending}
+        conn.execute(text("SELECT 1")).scalar_one()
+    return {"status": "ok", "database": "ok"}
 
 
 def products(engine: Engine) -> list[dict[str, Any]]:

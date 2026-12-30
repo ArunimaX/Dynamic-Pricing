@@ -34,7 +34,7 @@ APP_ENV=testing
 AUTH_MODE=deny
 ```
 
-- Only `GET /api/health` is public. All 62 other routes return HTTP `403`.
+- Only `GET /api/health` (liveness), `GET /api/ready` (DB readiness), and `GET /api/auth/config` are public (without disclosing business counts or dates). Protected routes return HTTP `403`.
 
 ## 4. Production OIDC Setup (Manual Entra ID Registration)
 
@@ -92,3 +92,18 @@ This script leaves `.env`, `uc4`, `uc4_demo`, and `uc4_provenance_demo` untouche
 ```powershell
 .\scripts\start_collaboration_demo.ps1 -Stop
 ```
+
+## 8. HTTP Security, Middleware Order, and Operational Endpoints (Batch 3)
+
+- **Middleware Stack (outermost → innermost):**
+  1. `SecurityHeadersMiddleware` (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, strict `Content-Security-Policy`, `Cache-Control: no-store` on dynamic API responses, and `Strict-Transport-Security` on staging/production HTTPS requests).
+  2. `CORSMiddleware` (explicit origin allowlist from `UI_ORIGIN`, never `*`; advertises `X-UC4-Demo-Principal` **only** in `demo` mode; wraps `RateLimitMiddleware` and `RequestBodyLimitMiddleware` so HTTP `429` and `413` responses preserve CORS headers).
+  3. `RateLimitMiddleware` (sliding-window counters backed by a bounded `OrderedDict` with expired-bucket eviction and `RATE_LIMIT_MAX_BUCKETS` overflow protection; rate-limits `/api/ready` as well as `/api/*`; assumes single-process deployment — replace with shared store such as Redis before scaling out to multiple replicas).
+  4. `RequestBodyLimitMiddleware` (rejects requests exceeding `MAX_REQUEST_BODY_BYTES=1048576` / 1 MiB across both `Content-Length` headers and streaming/chunked bodies with standardized HTTP `413` without logging request payloads).
+- **Liveness vs. Readiness:**
+  - `GET /api/health` — DB-free liveness check returning `{"status": "ok"}`.
+  - `GET /api/ready` — Minimal `SELECT 1` DB readiness probe returning `{"status": "ok", "database": "ok"}` (or sanitized HTTP `503` without internal error details or business metrics). Rate-limited under `RATE_LIMIT_READINESS_PER_WINDOW`.
+- **Production API Documentation:**
+  - `/docs`, `/redoc`, `/openapi.json`, and `/docs/oauth2-redirect` are disabled (`404`) when `APP_ENV` is `production` or `staging`, and remain available in `development` and `testing`.
+- **HSTS & Proxy Trust:**
+  - Emits `Strict-Transport-Security: max-age=31536000` (optionally `; includeSubDomains` when `HSTS_INCLUDE_SUBDOMAINS=true`; never `preload`) strictly when `APP_ENV` is `staging` or `production` and the request is HTTPS (`scheme=https`, or `X-Forwarded-Proto: https` ONLY when `TRUST_PROXY_HEADERS=true` and `TRUSTED_PROXY_IPS` matches if set). Spoofed `X-Forwarded-For` / `X-Forwarded-Proto` headers are ignored by default.

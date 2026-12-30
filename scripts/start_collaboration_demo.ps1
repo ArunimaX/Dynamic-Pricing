@@ -144,8 +144,9 @@ $apiOk = $false
 foreach ($i in 1..40) {
   try {
     $h = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/health" -TimeoutSec 2
+    $r = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/ready" -TimeoutSec 2
     $cfg = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/auth/config" -TimeoutSec 2
-    if ($h.status -eq "ok" -and $cfg.auth_mode -eq "demo") { $apiOk = $true; break }
+    if ($h.status -eq "ok" -and $r.database -eq "ok" -and $cfg.auth_mode -eq "demo") { $apiOk = $true; break }
   } catch { Start-Sleep -Seconds 1 }
 }
 if (-not $apiOk) { Fail "FastAPI failed health/auth check. Inspect logs\collab-api.err.log" }

@@ -108,9 +108,6 @@ export const ME_MALFORMED = {
 
 export const HEALTH_FIXTURE = {
   status: "ok",
-  database: "fixture",
-  latest_data_date: "2026-11-29",
-  pending_recommendations: 1,
 };
 
 function makeAlternative(overrides: Partial<Record<string, unknown>> = {}) {

@@ -49,6 +49,7 @@ function AuthenticatedCockpit() {
 
   const health = useApi(() => api.health(), [], 10_000);
   const me = useApi(() => api.me(), [identityEpoch, auth.activeDemoPrincipal ?? ""]);
+  const compRecs = useApi(() => api.recommendations("PENDING"), [identityEpoch], 15_000);
   const commSum = useApi(() => api.commercial.summary(), [identityEpoch], 15_000);
   const cmdSum = useApi(() => api.commodity.summary(), [identityEpoch], 15_000);
   const invSum = useApi(() => api.inventory.summary(), [identityEpoch], 15_000);
@@ -88,7 +89,8 @@ function AuthenticatedCockpit() {
     [auth, identityState],
   );
 
-  const compPending = health.data && !health.error && typeof health.data.pending_recommendations === "number" ? health.data.pending_recommendations : null;
+  const compPending =
+    compRecs.data && !compRecs.error && Array.isArray(compRecs.data) ? compRecs.data.length : null;
   const commParsed = commSum.data && !commSum.error ? parseCommercialSummary(commSum.data) : null;
   const commPending = commParsed?.pending ?? null;
   const cmdPending =

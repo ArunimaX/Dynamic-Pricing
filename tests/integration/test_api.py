@@ -35,8 +35,10 @@ def _pending(client):
 
 
 def test_health(client):
-    body = client.get("/api/health").json()
-    assert body["status"] == "ok" and body["latest_data_date"] == "2026-11-29"
+    liveness = client.get("/api/health").json()
+    assert liveness == {"status": "ok"}
+    readiness = client.get("/api/ready").json()
+    assert readiness == {"status": "ok", "database": "ok"}
 
 
 def test_products_have_current_price(client):

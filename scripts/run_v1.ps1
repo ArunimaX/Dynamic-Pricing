@@ -70,11 +70,16 @@ if ($busy) {
     Set-Content -Path "$Root\logs\api.pid" -Value $api.Id -Encoding ascii
 }
 $health = $null
+$ready = $null
 foreach ($i in 1..40) {
-    try { $health = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/health" -TimeoutSec 3; break } catch { Start-Sleep -Seconds 1 }
+    try {
+        $health = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/health" -TimeoutSec 3
+        $ready = Invoke-RestMethod "http://127.0.0.1:$ApiPort/api/ready" -TimeoutSec 3
+        if ($health.status -eq "ok" -and $ready.status -eq "ok") { break }
+    } catch { Start-Sleep -Seconds 1 }
 }
-if (-not $health) { Fail "API did not start. See logs\api.err.log" }
-Write-Host "  API ok: data as of $($health.latest_data_date), $($health.pending_recommendations) pending recommendations"
+if (-not $health -or -not $ready -or $ready.status -ne "ok") { Fail "API did not start. See logs\api.err.log" }
+Write-Host "  API ok: liveness=$($health.status), database=$($ready.database)"
 
 Step 7 "UI"
 if (-not (Test-Path "$Root\ui\cockpit\node_modules")) {

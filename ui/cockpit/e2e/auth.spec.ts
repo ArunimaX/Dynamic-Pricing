@@ -69,3 +69,30 @@ test("Phase 7B-2: OIDC backend without frontend Entra config fails closed with z
   expect(businessCalls).toHaveLength(0);
   expect(mock.mutations).toHaveLength(0);
 });
+
+test("Batch 3: Rate-limited HTTP 429 with CORS headers surfaces readable error cleanly in browser", async ({
+  page,
+}) => {
+  await installMockApi(page, { authConfig: { auth_mode: "demo", available_demo_principals: ["demo.pricing.manager"] } });
+  await page.route("**/api/commercial/summary", async (route) => {
+    await route.fulfill({
+      status: 429,
+      headers: {
+        "access-control-allow-origin": "http://127.0.0.1:5174",
+        "access-control-expose-headers": "Retry-After",
+        "retry-after": "30",
+      },
+      contentType: "application/json",
+      body: JSON.stringify({
+        detail: {
+          message: "Too many requests. Please wait before retrying.",
+          reason_codes: ["RATE_LIMIT_EXCEEDED"],
+          requires_regeneration: false,
+        },
+      }),
+    });
+  });
+
+  await page.goto("/#/decisions");
+  await expect(page.getByText(/Too many requests\. Please wait before retrying\./)).toBeVisible();
+});

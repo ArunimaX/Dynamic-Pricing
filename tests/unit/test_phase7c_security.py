@@ -17,6 +17,7 @@ from infra.scoping import audit_entry_visible
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PUBLIC_ENDPOINTS = {
     ("GET", "/api/health"),
+    ("GET", "/api/ready"),
     ("GET", "/api/auth/config"),
 }
 

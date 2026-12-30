@@ -204,9 +204,9 @@ export interface Product {
 
 export interface Health {
   status: string;
-  database: string;
-  latest_data_date: string | null;
-  pending_recommendations: number;
+  database?: string;
+  latest_data_date?: string | null;
+  pending_recommendations?: number | null;
 }
 
 // ---------------------------------------------------------------------------

@@ -246,7 +246,7 @@ jobs:
           nohup npm --prefix ui/cockpit run dev -- --host 127.0.0.1 --port 5173 --strictPort > logs/ct-vite.log 2>&1 &
           echo $! > logs/ct-vite.pid
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8000/api/health && curl -sf http://127.0.0.1:5173 > /dev/null; then
+            if curl -sf http://127.0.0.1:8000/api/health && curl -sf http://127.0.0.1:8000/api/ready && curl -sf http://127.0.0.1:5173 > /dev/null; then
               echo "Backend and frontend ready"
               exit 0
             fi
@@ -277,7 +277,7 @@ jobs:
           nohup python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 > logs/ct-api-2.log 2>&1 &
           echo $! > logs/ct-api.pid
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8000/api/health > /dev/null; then
+            if curl -sf http://127.0.0.1:8000/api/health > /dev/null && curl -sf http://127.0.0.1:8000/api/ready > /dev/null; then
               echo "Backend restarted cleanly"
               exit 0
             fi

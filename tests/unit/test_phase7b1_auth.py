@@ -397,10 +397,14 @@ def test_28_health_endpoint_remains_public() -> None:
         auth_mode="deny",
     )
     client = TestClient(app)
-    with patch("api.main.repo.health", return_value={"status": "ok"}):
-        r = client.get("/api/health")
+    r = client.get("/api/health")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
+
+    with patch("api.main.repo.readiness", return_value={"status": "ok", "database": "ok"}):
+        ready = client.get("/api/ready")
+    assert ready.status_code == 200
+    assert ready.json() == {"status": "ok", "database": "ok"}
 
 
 def test_auth_config_bootstrap_exposes_demo_list_only_in_demo_mode() -> None:

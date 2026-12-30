@@ -40,8 +40,20 @@ from infra.scoping import (
     load_sku_categories,
     summarize_by_key,
 )
-from infra.security import RateLimitMiddleware, SecurityHeadersMiddleware, install_error_handlers
-from infra.settings import get_settings, resolve_validated_database_url, validate_auth_settings
+from infra.security import (
+    RateLimitMiddleware,
+    RequestBodyLimitMiddleware,
+    SecurityHeadersMiddleware,
+    install_error_handlers,
+)
+from infra.settings import (
+    STAGING_OR_PROD_ENVS,
+    get_settings,
+    parse_cors_origins,
+    parse_trusted_proxy_ips,
+    resolve_validated_database_url,
+    validate_auth_settings,
+)
 
 
 def get_principal(request: Request) -> Principal:
@@ -63,13 +75,28 @@ def create_app(
     validated_db_url = resolve_validated_database_url(
         db_url, settings=cfg, app_env=resolved_env
     )
-    app = FastAPI(title="UC4 Pricing Cockpit API", version="1.2.0")
+    expose_docs = resolved_env not in STAGING_OR_PROD_ENVS
+    cors_origins = parse_cors_origins(cfg.ui_origin)
+    cors_allow_headers = ["Content-Type", "Authorization"]
+    if resolved_mode == "demo":
+        cors_allow_headers.append(DEMO_HEADER)
+    trusted_proxies = parse_trusted_proxy_ips(cfg.trusted_proxy_ips)
+
+    app = FastAPI(
+        title="UC4 Pricing Cockpit API",
+        version="1.2.0",
+        docs_url="/docs" if expose_docs else None,
+        redoc_url="/redoc" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
+        swagger_ui_oauth2_redirect_url="/docs/oauth2-redirect" if expose_docs else None,
+    )
     install_error_handlers(app)
+    # Starlette add_middleware builds LIFO (last added runs outermost on requests):
+    # SecurityHeadersMiddleware (outermost) -> CORSMiddleware (wraps 429/413/routes) ->
+    # RateLimitMiddleware -> RequestBodyLimitMiddleware (innermost middleware).
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=[cfg.ui_origin],
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "Authorization", DEMO_HEADER],
+        RequestBodyLimitMiddleware,
+        max_bytes=cfg.max_request_body_bytes,
     )
     app.add_middleware(
         RateLimitMiddleware,
@@ -78,9 +105,28 @@ def create_app(
         default_limit=cfg.rate_limit_default_per_window,
         write_limit=cfg.rate_limit_write_per_window,
         auth_limit=cfg.rate_limit_auth_per_window,
+        readiness_limit=cfg.rate_limit_readiness_per_window,
+        max_buckets=cfg.rate_limit_max_buckets,
         trust_proxy_headers=cfg.trust_proxy_headers,
+        trusted_proxy_ips=trusted_proxies,
     )
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=cors_allow_headers,
+        expose_headers=["Retry-After"],
+    )
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        app_env=resolved_env,
+        docs_enabled=expose_docs,
+        hsts_enabled=cfg.hsts_enabled,
+        hsts_max_age_seconds=cfg.hsts_max_age_seconds,
+        hsts_include_subdomains=cfg.hsts_include_subdomains,
+        trust_proxy_headers=cfg.trust_proxy_headers,
+        trusted_proxy_ips=trusted_proxies,
+    )
 
     def engine():
         return get_engine(validated_db_url)
@@ -99,11 +145,17 @@ def create_app(
     active_principal_dep = _principal_dep if has_override_args else get_principal
 
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
+    def health() -> dict[str, str]:
+        """Lightweight liveness probe with zero database queries or business data."""
+        return {"status": "ok"}
+
+    @app.get("/api/ready")
+    def ready() -> dict[str, str]:
+        """Minimal database readiness check protected by rate limiting."""
         try:
-            return repo.health(engine())
+            return repo.readiness(engine())
         except Exception as exc:
-            raise HTTPException(503, f"database unavailable: {type(exc).__name__}") from exc
+            raise HTTPException(503, "database unavailable") from exc
 
     @app.get("/api/auth/config")
     def auth_config() -> dict[str, Any]:

@@ -66,13 +66,38 @@ class Settings(BaseSettings):
     # Keep unset in .env so default runs use end of the latest facts.our_price date.
     business_clock_override: str | None = None
 
-    # Phase 7C HTTP rate limiting (never trusts X-Forwarded-For unless explicitly enabled).
+    # Phase 7C / Batch 3 HTTP rate limiting, proxy trust, HSTS, and body limits.
     rate_limit_enabled: bool = True
     rate_limit_window_seconds: int = 60
     rate_limit_default_per_window: int = 300
     rate_limit_write_per_window: int = 60
     rate_limit_auth_per_window: int = 60
+    rate_limit_readiness_per_window: int = 60
+    rate_limit_max_buckets: int = 10_000
     trust_proxy_headers: bool = False
+    trusted_proxy_ips: str | None = None
+    hsts_enabled: bool = True
+    hsts_max_age_seconds: int = 31536000
+    hsts_include_subdomains: bool = False
+    max_request_body_bytes: int = 1_048_576
+
+
+def parse_cors_origins(raw: str | None) -> list[str]:
+    """Parse explicit allowed CORS origins and reject unsafe wildcards."""
+    origins = [item.strip() for item in (raw or "").split(",") if item.strip()]
+    if not origins:
+        raise AuthConfigError("UI_ORIGIN must specify at least one explicit allowed origin")
+    if "*" in origins:
+        raise AuthConfigError("UI_ORIGIN wildcard '*' is forbidden")
+    return origins
+
+
+def parse_trusted_proxy_ips(raw: str | None) -> frozenset[str] | None:
+    """Parse optional comma-separated reverse-proxy peer IPs."""
+    if not raw or not raw.strip():
+        return None
+    ips = frozenset(item.strip() for item in raw.split(",") if item.strip())
+    return ips or None
 
 
 def _is_https_url(value: str | None) -> bool:
