@@ -23,7 +23,9 @@ const SNACKS_TITLE = `CT Snacks Isolation #${TAG}`;
 async function switchDemoUser(page: Page, principal: string) {
   const select = page.getByLabel("Switch demo identity");
   await expect(select).toBeVisible({ timeout: 10_000 });
-  await select.selectOption(principal);
+  if ((await select.inputValue()) !== principal) {
+    await select.selectOption(principal);
+  }
   await page.waitForFunction(
     (expected) => document.body.innerText.includes(`simulated:${expected}`),
     principal,
@@ -111,11 +113,11 @@ test.describe("Phase 8A-1 real browser-to-PostgreSQL four-role CT", () => {
     await expect(mgrBNewRow).toHaveAttribute("data-read-state", "read");
 
     await page.reload({ waitUntil: "networkidle" });
-    await switchDemoUser(page, "demo.oils.manager");
+    await switchDemoUser(page, "demo.pricing.manager");
     await expect(
       page.getByLabel("Workflow notifications").locator("li", { hasText: TITLE_V2 }).filter({ hasText: "New submission" }).first(),
     ).toHaveAttribute("data-read-state", "read");
-    await switchDemoUser(page, "demo.pricing.manager");
+    await switchDemoUser(page, "demo.oils.manager");
     await expect(
       page.getByLabel("Workflow notifications").locator("li", { hasText: TITLE_V2 }).filter({ hasText: "New submission" }).first(),
     ).toHaveAttribute("data-read-state", "read");
