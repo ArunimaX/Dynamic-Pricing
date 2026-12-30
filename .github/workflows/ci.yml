@@ -94,7 +94,10 @@ jobs:
             tests/unit/test_phase7c_security.py \
             tests/unit/test_phase1_batch1_security.py \
             tests/unit/test_phase1_batch2_tls.py \
+            tests/unit/test_phase1_batch3_http_security.py \
+            tests/unit/test_phase1_batch4_security.py \
             tests/integration/test_phase1_batch2_db_security.py \
+            tests/integration/test_phase1_batch4_authz_db.py \
             -v
 
       - name: Run full backend test suite (unit + PostgreSQL integration) with coverage

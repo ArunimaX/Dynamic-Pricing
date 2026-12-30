@@ -22,7 +22,13 @@ import jwt
 from jwt import InvalidTokenError
 from jwt.algorithms import RSAAlgorithm
 
-from infra.settings import AuthConfigError, STAGING_OR_PROD_ENVS, Settings, parse_oidc_category_map
+from infra.settings import (
+    AuthConfigError,
+    STAGING_OR_PROD_ENVS,
+    Settings,
+    parse_oidc_category_map,
+    resolve_oidc_clock_skew,
+)
 
 ALLOWED_JWT_ALGORITHMS: tuple[str, ...] = ("RS256",)
 
@@ -215,16 +221,24 @@ def verify_entra_jwt(
     expected_tenant = (settings.oidc_tenant_id or "").strip().lower()
 
     try:
+        clock_skew_seconds = resolve_oidc_clock_skew(settings.oidc_clock_skew_seconds)
+    except AuthConfigError as exc:
+        raise OIDCAuthError(503, "server OIDC clock-skew configuration is invalid") from exc
+
+    try:
         claims = jwt.decode(
             token,
             key=public_key,
             algorithms=list(ALLOWED_JWT_ALGORITHMS),
             audience=expected_audience,
             issuer=expected_issuer,
+            leeway=clock_skew_seconds,
             options={"require": ["exp", "nbf", "iss", "aud", "tid"]},
         )
     except jwt.ExpiredSignatureError as exc:
         raise OIDCAuthError(401, "bearer token has expired") from exc
+    except jwt.ImmatureSignatureError as exc:
+        raise OIDCAuthError(401, "bearer token is not yet valid") from exc
     except InvalidTokenError as exc:
         raise OIDCAuthError(401, "invalid bearer token") from exc
 

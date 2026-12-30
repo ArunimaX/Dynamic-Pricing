@@ -537,22 +537,10 @@ def create_app(
     def inventory_summary(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        if principal.allowed_categories is None:
-            return inventory_recommendation_store.summary(engine())
-        sku_cats = load_sku_categories(engine())
-        items = filter_by_category(
-            inventory_recommendation_store.list_recommendations(engine(), limit=1000, offset=0),
-            principal,
-            lambda r: sku_cats.get(str(r.get("sku") or "")),
+        return inventory_recommendation_store.summary(
+            engine(),
+            allowed_categories=principal.allowed_categories,
         )
-        return {
-            "by_status": summarize_by_key(items, "status"),
-            "by_action_type": summarize_by_key(items, "action_type"),
-            "active_committed_units": 0,
-            "execution_status": "DISABLED_NO_STOCK_MOVED",
-            "data_classification": "ESTIMATE",
-            "scoped": True,
-        }
 
     @app.post("/api/inventory/recommendations/{rec_id}/reject")
     def inventory_reject(
@@ -569,46 +557,10 @@ def create_app(
     def commercial_summary(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        eng = engine()
-        if principal.allowed_categories is None:
-            return commercial_decision_store.summary(eng)
-        items = filter_by_category(
-            commercial_decision_store.list_recommendations(eng, limit=1000, offset=0),
-            principal,
-            lambda r: r.get("category"),
+        return commercial_decision_store.summary(
+            engine(),
+            allowed_categories=principal.allowed_categories,
         )
-        with eng.connect() as conn:
-            esc_map = commercial_decision_store.get_escalation_states(conn, items) if items else {}
-            has_table = commercial_decision_store.has_team_escalation_table(conn)
-        open_esc = sum(
-            1 for r in items if esc_map.get(str(r["recommendation_id"]), {}).get("team_escalation_state") == "OPEN_TEAM_REVIEW"
-        )
-        legacy_rec = sum(
-            1
-            for r in items
-            if r.get("status") == "PENDING"
-            and esc_map.get(str(r["recommendation_id"]), {}).get("team_escalation_state") == "LEGACY_ESCALATION_REQUIRES_RECONCILIATION"
-        )
-        awaiting_mgr = sum(
-            1
-            for r in items
-            if r.get("status") == "PENDING"
-            and not r.get("escalation_required")
-            and esc_map.get(str(r["recommendation_id"]), {}).get("team_escalation_state") != "OPEN_TEAM_REVIEW"
-        )
-        return {
-            "by_status": summarize_by_key(items, "status"),
-            "by_action": summarize_by_key(items, "selected_action"),
-            "total_recommendations": len(items),
-            "pending_escalations": open_esc,
-            "awaiting_director": open_esc,
-            "awaiting_manager": awaiting_mgr,
-            "legacy_escalations_needing_reconciliation": legacy_rec,
-            "team_review_schema_available": has_table,
-            "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
-            "data_classification": "ESTIMATE",
-            "scoped": True,
-        }
 
     @app.get("/api/commercial/agent-runs")
     def commercial_agent_runs(
@@ -798,24 +750,10 @@ def create_app(
     def commodity_summary(
         principal: Principal = Depends(active_principal_dep),
     ) -> dict[str, Any]:
-        if principal.allowed_categories is None:
-            return commodity_recommendation_store.summary(engine())
-        sku_cats = load_sku_categories(engine())
-        items = filter_by_category(
-            commodity_recommendation_store.list_recommendations(engine(), limit=1000, offset=0),
-            principal,
-            lambda r: sku_cats.get(str(r.get("sku") or "")),
+        return commodity_recommendation_store.summary(
+            engine(),
+            allowed_categories=principal.allowed_categories,
         )
-        return {
-            "by_status": summarize_by_key(items, "status"),
-            "by_action": summarize_by_key(items, "recommended_action"),
-            "pending_escalations": sum(
-                1 for r in items if r.get("status") == "PENDING" and r.get("escalation_required")
-            ),
-            "execution_status": "DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED",
-            "data_classification": "ESTIMATE",
-            "scoped": True,
-        }
 
     @app.get("/api/commodity/instruments")
     def commodity_instruments(

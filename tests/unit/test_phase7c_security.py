@@ -4,11 +4,12 @@ security headers, rate-limiting, and infrastructure hardening tests.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
-from fastapi import APIRouter
 from fastapi.testclient import TestClient
+from starlette.routing import Match
 
 from api.main import create_app, get_principal
 from infra.auth import Principal
@@ -20,6 +21,8 @@ PUBLIC_ENDPOINTS = {
     ("GET", "/api/ready"),
     ("GET", "/api/auth/config"),
 }
+
+_PATH_PARAM_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 
 
 def _route_table(app) -> list[tuple[str, str]]:
@@ -35,41 +38,107 @@ def _route_table(app) -> list[tuple[str, str]]:
 
 
 def _sample_path(path: str) -> str:
-    return (
-        path.replace("{rec_id}", str(uuid4()))
-        .replace("{run_id}", str(uuid4()))
-        .replace("{forecast_id}", str(uuid4()))
-        .replace("{risk_id}", str(uuid4()))
-        .replace("{estimate_id}", str(uuid4()))
-        .replace("{plan_id}", str(uuid4()))
-        .replace("{submission_id}", str(uuid4()))
-        .replace("{escalation_id}", str(uuid4()))
+    resolved = _PATH_PARAM_RE.sub(lambda _m: str(uuid4()), path)
+    assert not _PATH_PARAM_RE.search(resolved), f"Unresolved path placeholder in {resolved!r}"
+    return resolved
+
+
+def _route_matches_router(app, method: str, sample_path: str) -> bool:
+    scope = {
+        "type": "http",
+        "method": method,
+        "path": sample_path,
+        "headers": [],
+    }
+    return any(
+        getattr(route, "matches", None) and route.matches(scope)[0] == Match.FULL
+        for route in app.routes
     )
 
 
 # ---------------------------------------------------------------------------
-# 1. Every protected API route fails closed in deny mode
+# 1. Every protected API route fails closed across deny, missing OIDC, bad OIDC, and unknown demo
 # ---------------------------------------------------------------------------
 
 def test_all_protected_endpoints_reject_unauthenticated_in_deny_mode(monkeypatch):
+    from infra import settings as settings_mod
+
     monkeypatch.setenv("APP_ENV", "testing")
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
-    from infra import settings as settings_mod
     settings_mod.get_settings.cache_clear()
     try:
-        app = create_app(app_env="testing", auth_mode="deny")
-        routes = _route_table(app)
+        # First confirm every /api/ path matches the FastAPI router with substituted parameters (no 404 false passes).
+        deny_app = create_app(app_env="testing", auth_mode="deny")
+        routes = _route_table(deny_app)
         assert len(routes) >= 75, f"Unexpectedly few API routes: {len(routes)}"
-        with TestClient(app) as client:
-            for method, raw_path in routes:
+        assert ("POST", "/api/workflow-notifications/{notification_id}/read") in routes
+
+        sample_urls: list[tuple[str, str, str]] = []
+        for method, raw_path in routes:
+            url = _sample_path(raw_path)
+            assert _route_matches_router(deny_app, method, url), f"{method} {raw_path} -> {url} failed router match"
+            sample_urls.append((method, raw_path, url))
+
+        # 1) AUTH_MODE=deny: missing auth -> HTTP 403 across ALL protected routes
+        with TestClient(deny_app) as deny_client:
+            for method, raw_path, url in sample_urls:
                 if (method, raw_path) in PUBLIC_ENDPOINTS:
+                    assert deny_client.request(method, url).status_code in {200, 503}
                     continue
-                url = _sample_path(raw_path)
-                resp = client.request(method, url, json={} if method in {"POST", "PATCH"} else None)
-                assert resp.status_code == 403, f"{method} {raw_path} returned {resp.status_code} (expected 403)"
+                resp = deny_client.request(method, url, json={} if method in {"POST", "PATCH"} else None)
+                assert resp.status_code == 403, f"deny {method} {raw_path} ({url}) returned {resp.status_code}"
                 body = resp.json()
                 assert "detail" in body and isinstance(body["detail"], dict)
                 assert "message" in body["detail"] and "reason_codes" in body["detail"]
+
+        # 2) AUTH_MODE=oidc: missing & malformed Bearer tokens -> HTTP 401 across ALL protected routes
+        oidc_settings = settings_mod.Settings(
+            _env_file=None,
+            app_env="production",
+            auth_mode="oidc",
+            database_url="postgresql+psycopg://prod:StrongSecret99@db.internal:5432/uc4?sslmode=verify-full&sslrootcert=system",
+            oidc_tenant_id="11111111-2222-3333-4444-555555555555",
+            oidc_client_id="22222222-2222-2222-2222-222222222222",
+            oidc_audience="api://uc4-dynamic-pricing",
+            oidc_issuer="https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+            oidc_jwks_uri="https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/discovery/v2.0/keys",
+            oidc_required_scope="access_as_user",
+            oidc_category_map_json='{"viewer":["cooking_oils"]}',
+            rate_limit_enabled=False,
+        )
+        with (
+            patch("infra.settings.get_settings", return_value=oidc_settings),
+            patch("infra.auth.get_settings", return_value=oidc_settings),
+            patch("api.main.get_settings", return_value=oidc_settings),
+        ):
+            oidc_app = create_app(app_env="production", auth_mode="oidc")
+            with TestClient(oidc_app) as oidc_client:
+                for method, raw_path, url in sample_urls:
+                    if (method, raw_path) in PUBLIC_ENDPOINTS:
+                        continue
+                    r_missing = oidc_client.request(method, url, json={} if method in {"POST", "PATCH"} else None)
+                    assert r_missing.status_code == 401, f"oidc missing auth {method} {raw_path} returned {r_missing.status_code}"
+                    r_bad = oidc_client.request(
+                        method,
+                        url,
+                        headers={"Authorization": "Bearer not.a.valid.jwt"},
+                        json={} if method in {"POST", "PATCH"} else None,
+                    )
+                    assert r_bad.status_code == 401, f"oidc invalid jwt {method} {raw_path} returned {r_bad.status_code}"
+
+        # 3) AUTH_MODE=demo: unknown principal header -> HTTP 403 across ALL protected routes
+        demo_app = create_app(app_env="testing", auth_mode="demo")
+        with TestClient(demo_app) as demo_client:
+            for method, raw_path, url in sample_urls:
+                if (method, raw_path) in PUBLIC_ENDPOINTS:
+                    continue
+                r_bad_demo = demo_client.request(
+                    method,
+                    url,
+                    headers={"X-UC4-Demo-Principal": "spoofed.unknown.admin"},
+                    json={} if method in {"POST", "PATCH"} else None,
+                )
+                assert r_bad_demo.status_code == 403, f"demo invalid {method} {raw_path} returned {r_bad_demo.status_code}"
     finally:
         settings_mod.get_settings.cache_clear()
 
@@ -210,10 +279,56 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
                 return rows if cats is None else [r for r in rows if sku_cats.get(r["sku"]) in cats]
             return _fn
 
+        def _comm_summary(_eng, **kw):
+            cats = kw.get("allowed_categories")
+            rows = fake_comm if cats is None else [r for r in fake_comm if r["category"] in cats]
+            return {
+                "by_status": {"PENDING": len(rows)} if rows else {},
+                "by_action": {"HOLD_CURRENT_PRICE": len(rows)} if rows else {},
+                "total_recommendations": len(rows),
+                "pending_escalations": 0,
+                "awaiting_director": 0,
+                "awaiting_manager": sum(1 for r in rows if not r["escalation_required"]),
+                "legacy_escalations_needing_reconciliation": sum(1 for r in rows if r["escalation_required"]),
+                "team_review_schema_available": True,
+                "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+                "data_classification": "ESTIMATE",
+                "scoped": cats is not None,
+            }
+
+        def _inv_summary(_eng, **kw):
+            cats = kw.get("allowed_categories")
+            rows = fake_inv if cats is None else [r for r in fake_inv if sku_cats.get(r["sku"]) in cats]
+            return {
+                "by_status": {"PENDING": len(rows)} if rows else {},
+                "by_action_type": {"TRANSFER": len(rows)} if rows else {},
+                "active_committed_units": 0,
+                "execution_status": "DISABLED_NO_STOCK_MOVED",
+                "data_classification": "ESTIMATE",
+                "scoped": cats is not None,
+            }
+
+        def _cmd_summary(_eng, **kw):
+            cats = kw.get("allowed_categories")
+            rows = fake_cmd if cats is None else [r for r in fake_cmd if sku_cats.get(r["sku"]) in cats]
+            return {
+                "by_status": {"PENDING": len(rows)} if rows else {},
+                "by_action": {"HOLD": len(rows)} if rows else {},
+                "pending_escalations": sum(1 for r in rows if r["escalation_required"]),
+                "instrument_count": len(rows),
+                "quarantined_quotes": 0,
+                "execution_status": "DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED",
+                "data_classification": "ESTIMATE",
+                "scoped": cats is not None,
+            }
+
         mock_comm_list = MagicMock(side_effect=_filter_comm)
+        mock_comm_summary = MagicMock(side_effect=_comm_summary)
         mock_comm_esc = MagicMock(side_effect=_filter_comm)
         mock_inv_list = MagicMock(side_effect=_filter_sku(fake_inv))
+        mock_inv_summary = MagicMock(side_effect=_inv_summary)
         mock_cmd_list = MagicMock(side_effect=_filter_sku(fake_cmd))
+        mock_cmd_summary = MagicMock(side_effect=_cmd_summary)
 
         with (
             patch("api.main.get_engine", return_value=MagicMock()),
@@ -236,13 +351,16 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
                 {"id": "c2", "sku": "SNK-1"},
             ]),
             patch("api.main.commercial_decision_store.list_recommendations", mock_comm_list),
+            patch("api.main.commercial_decision_store.summary", mock_comm_summary),
             patch("api.main.commercial_decision_store.get_recommendation", return_value=fake_comm[1]),
             patch("api.main.commercial_decision_store.list_escalations", mock_comm_esc),
             patch("api.main.inventory_recommendation_store.list_recommendations", mock_inv_list),
+            patch("api.main.inventory_recommendation_store.summary", mock_inv_summary),
             patch("api.main.inventory_recommendation_store.get_recommendation", return_value={
                 "recommendation_id": str(snacks_id), "sku": "SNK-1",
             }),
             patch("api.main.commodity_recommendation_store.list_recommendations", mock_cmd_list),
+            patch("api.main.commodity_recommendation_store.summary", mock_cmd_summary),
             patch("api.main.commodity_recommendation_store.get_recommendation", return_value={
                 "recommendation_id": str(snacks_id), "sku": "SNK-1",
             }),
@@ -264,6 +382,7 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
                 comm_sum = client.get("/api/commercial/summary").json()
                 assert comm_sum["by_status"] == {"PENDING": 1}
                 assert comm_sum["pending_escalations"] == 0
+                assert mock_comm_summary.call_args.kwargs["allowed_categories"] == frozenset({"cooking_oils"})
                 assert client.get(f"/api/commercial/recommendations/{snacks_id}").status_code == 404
                 assert client.get(f"/api/commercial/recommendations/{snacks_id}/alternatives").status_code == 404
                 assert client.get(f"/api/commercial/recommendations/{snacks_id}/evidence").status_code == 404
@@ -272,11 +391,13 @@ def test_category_scoped_reads_filter_lists_summaries_and_hide_details(monkeypat
                 # Inventory summary & detail scoped
                 inv_sum = client.get("/api/inventory/summary").json()
                 assert inv_sum["by_status"] == {"PENDING": 1}
+                assert mock_inv_summary.call_args.kwargs["allowed_categories"] == frozenset({"cooking_oils"})
                 assert client.get(f"/api/inventory/recommendations/{snacks_id}").status_code == 404
                 # Commodity summary & detail scoped
                 cmd_sum = client.get("/api/commodity/summary").json()
                 assert cmd_sum["by_status"] == {"PENDING": 1}
                 assert cmd_sum["pending_escalations"] == 0
+                assert mock_cmd_summary.call_args.kwargs["allowed_categories"] == frozenset({"cooking_oils"})
                 assert client.get(f"/api/commodity/recommendations/{snacks_id}").status_code == 404
                 assert client.get(f"/api/commodity/recommendations/{snacks_id}/evidence").status_code == 404
                 assert client.get(f"/api/commodity/recommendations/{snacks_id}/sensitivity").status_code == 404

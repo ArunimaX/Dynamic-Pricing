@@ -3,6 +3,7 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse, urlsplit
 
@@ -14,6 +15,8 @@ VALID_APP_ENVS = frozenset({"development", "testing", "staging", "production"})
 VALID_AUTH_MODES = frozenset({"demo", "deny", "oidc"})
 STAGING_OR_PROD_ENVS = frozenset({"staging", "production"})
 DEV_DEFAULT_DB_PASSWORD = "uc4_local_dev"
+DEFAULT_OIDC_CLOCK_SKEW_SECONDS = 30
+MAX_OIDC_CLOCK_SKEW_SECONDS = 60
 ALLOWED_INTERNAL_ROLES = frozenset({
     "employee_contributor",
     "pricing_manager",
@@ -56,6 +59,8 @@ class Settings(BaseSettings):
     oidc_jwks_cache_ttl_seconds: int = 3600
     oidc_jwks_refresh_cooldown_seconds: int = 30
     oidc_http_timeout_seconds: float = 5.0
+    # Bounded JWT exp/nbf clock skew tolerance in seconds (0..60). Host NTP sync still required.
+    oidc_clock_skew_seconds: Any = DEFAULT_OIDC_CLOCK_SKEW_SECONDS
     # Optional JSON maps (server-controlled ONLY, never from request):
     # - oidc_role_map_json: {"<entra_app_role>": "pricing_manager"|"category_director"|"viewer"}
     # - oidc_category_map_json: {"<oid_or_role>": ["cooking_oils", ...] | "*"}
@@ -288,6 +293,34 @@ def resolve_validated_database_url(
     return safe_url
 
 
+def resolve_oidc_clock_skew(value: Any) -> int:
+    """Validate bounded JWT clock-skew configuration (0..MAX_OIDC_CLOCK_SKEW_SECONDS)."""
+    if isinstance(value, bool) or value is None:
+        raise AuthConfigError(
+            f"OIDC_CLOCK_SKEW_SECONDS must be an integer between 0 and {MAX_OIDC_CLOCK_SKEW_SECONDS}"
+        )
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise AuthConfigError("OIDC_CLOCK_SKEW_SECONDS must not be blank")
+        if not re.fullmatch(r"-?\d+", stripped):
+            raise AuthConfigError(
+                f"OIDC_CLOCK_SKEW_SECONDS must be an integer between 0 and {MAX_OIDC_CLOCK_SKEW_SECONDS}"
+            )
+        parsed = int(stripped)
+    elif isinstance(value, int):
+        parsed = value
+    else:
+        raise AuthConfigError(
+            f"OIDC_CLOCK_SKEW_SECONDS must be an integer between 0 and {MAX_OIDC_CLOCK_SKEW_SECONDS}"
+        )
+    if parsed < 0 or parsed > MAX_OIDC_CLOCK_SKEW_SECONDS:
+        raise AuthConfigError(
+            f"OIDC_CLOCK_SKEW_SECONDS must be between 0 and {MAX_OIDC_CLOCK_SKEW_SECONDS} seconds"
+        )
+    return parsed
+
+
 def validate_auth_settings(
     settings: Settings | None = None,
     *,
@@ -311,6 +344,8 @@ def validate_auth_settings(
         raise AuthConfigError(
             f"invalid AUTH_MODE {mode!r}; expected one of {sorted(VALID_AUTH_MODES)}"
         )
+
+    resolve_oidc_clock_skew(cfg.oidc_clock_skew_seconds)
 
     # Hard block: demo mode MUST NEVER run in staging or production.
     if env in STAGING_OR_PROD_ENVS and mode == "demo":

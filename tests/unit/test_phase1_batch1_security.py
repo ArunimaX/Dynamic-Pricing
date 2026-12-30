@@ -186,12 +186,29 @@ def test_sec001_unmapped_or_restricted_oidc_user_cannot_access_other_category_vi
         cats = kw.get("allowed_categories")
         return fake_rows if cats is None else [r for r in fake_rows if r["category"] in cats]
 
+    def _summary_comm(_eng, **kw):
+        cats = kw.get("allowed_categories")
+        rows = fake_rows if cats is None else [r for r in fake_rows if r["category"] in cats]
+        return {
+            "by_status": {"PENDING": len(rows)} if rows else {},
+            "by_action": {"HOLD_CURRENT_PRICE": len(rows)} if rows else {},
+            "total_recommendations": len(rows),
+            "pending_escalations": 0,
+            "awaiting_director": 0,
+            "awaiting_manager": sum(1 for r in rows if not r["escalation_required"]),
+            "legacy_escalations_needing_reconciliation": sum(1 for r in rows if r["escalation_required"]),
+            "team_review_schema_available": True,
+            "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+            "data_classification": "ESTIMATE",
+        }
+
     with (
         patch("infra.auth.get_settings", return_value=s),
         patch("infra.settings.get_settings", return_value=s),
         patch("api.main.get_settings", return_value=s),
         patch("api.main.get_engine", return_value=MagicMock()),
         patch("api.main.commercial_decision_store.list_recommendations", side_effect=_filter_comm),
+        patch("api.main.commercial_decision_store.summary", side_effect=_summary_comm),
         patch("api.main.commercial_decision_store.get_recommendation", return_value=fake_rows[1]),
         patch("api.main.commercial_decision_store.get_escalation_states", return_value={}),
         patch("api.main.commercial_decision_store.has_team_escalation_table", return_value=True),

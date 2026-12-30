@@ -78,6 +78,7 @@ Add the SPA **Redirect URI** under **App registrations → Authentication → Si
 - Changing `AUTH_MODE` or `APP_ENV` requires restarting the FastAPI process (settings are cached via `@lru_cache`).
 - There is **no silent fallback** between `oidc`, `demo`, and `deny`.
 - In `oidc` mode, `X-UC4-Demo-Principal` is completely ignored by both frontend and backend.
+- **JWT Clock Skew & Host Time Sync:** `OIDC_CLOCK_SKEW_SECONDS` defaults to `30` seconds and enforces a hard upper bound of `60` seconds (`0..60`; negative, non-integer, blank, or > `60` values fail startup cleanly). It applies symmetrically to `exp` and `nbf` verification while keeping mandatory `exp`, `nbf`, `iss`, `aud`, `tid`, `scp`, and signature verification active. Production/staging hosts **must** maintain NTP / chrony clock synchronization within this tolerance.
 
 ## 7. Repeatable Four-Role Local Collaboration Demo
 

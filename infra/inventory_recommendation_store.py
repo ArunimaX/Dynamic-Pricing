@@ -386,30 +386,68 @@ def decide_recommendation(
     }
 
 
-def summary(engine: Engine) -> dict[str, Any]:
+def summary(
+    engine: Engine,
+    *,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+) -> dict[str, Any]:
+    from infra.scoping import append_sql_sku_category_clause
+
+    ir_clauses: list[str] = []
+    ir_params: dict[str, Any] = {}
+    pc_clauses = ["pc.status = 'ACTIVE'"]
+    pc_params: dict[str, Any] = {}
+    in_scope = append_sql_sku_category_clause(
+        allowed_categories, ir_clauses, ir_params, sku_expr="ir.sku"
+    )
+    append_sql_sku_category_clause(
+        allowed_categories, pc_clauses, pc_params, sku_expr="pc.sku"
+    )
+    if not in_scope:
+        out: dict[str, Any] = {
+            "by_status": {},
+            "by_action_type": {},
+            "active_committed_units": 0,
+            "execution_status": "DISABLED_NO_STOCK_MOVED",
+            "data_classification": "ESTIMATE",
+        }
+        if allowed_categories is not None:
+            out["scoped"] = True
+        return out
+
+    ir_where = f"WHERE {' AND '.join(ir_clauses)}" if ir_clauses else ""
+    pc_where = f"WHERE {' AND '.join(pc_clauses)}"
     with engine.connect() as conn:
         by_status = {
             r[0]: int(r[1])
-            for r in conn.execute(text(
-                "SELECT status, COUNT(*) FROM inventory.recommendation GROUP BY status"
-            )).all()
+            for r in conn.execute(
+                text(f"SELECT ir.status, COUNT(*) FROM inventory.recommendation ir {ir_where} GROUP BY ir.status"),
+                ir_params,
+            ).all()
         }
         by_action = {
             r[0]: int(r[1])
-            for r in conn.execute(text(
-                "SELECT action_type, COUNT(*) FROM inventory.recommendation GROUP BY action_type"
-            )).all()
+            for r in conn.execute(
+                text(f"SELECT ir.action_type, COUNT(*) FROM inventory.recommendation ir {ir_where} GROUP BY ir.action_type"),
+                ir_params,
+            ).all()
         }
-        active_committed = int(conn.execute(text(
-            "SELECT COALESCE(SUM(committed_qty), 0) FROM inventory.planning_commitment WHERE status = 'ACTIVE'"
-        )).scalar_one())
-    return {
+        active_committed = int(
+            conn.execute(
+                text(f"SELECT COALESCE(SUM(pc.committed_qty), 0) FROM inventory.planning_commitment pc {pc_where}"),
+                pc_params,
+            ).scalar_one()
+        )
+    out = {
         "by_status": by_status,
         "by_action_type": by_action,
         "active_committed_units": active_committed,
         "execution_status": "DISABLED_NO_STOCK_MOVED",
         "data_classification": "ESTIMATE",
     }
+    if allowed_categories is not None:
+        out["scoped"] = True
+    return out
 
 
 def list_recommendations(

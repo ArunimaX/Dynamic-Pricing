@@ -228,7 +228,7 @@ def decide_recommendation(
             raise CommodityRecConflict("recommendation has expired")
         if shown_checksum != row["content_checksum"]:
             raise CommodityRecConflict("shown_checksum does not match current recommendation checksum")
-        if outcome == "APPROVED" and row["escalation_required"] and actor_role != "category_director":
+        if row["escalation_required"] and actor_role != "category_director":
             raise CommodityAuthorityError(
                 f"escalated commodity recommendation requires category_director role (got {actor_role!r})"
             )
@@ -295,14 +295,81 @@ def decide_recommendation(
     }
 
 
-def summary(engine: Engine) -> dict[str, Any]:
+def summary(
+    engine: Engine,
+    *,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+) -> dict[str, Any]:
+    from infra.scoping import append_sql_commodity_category_clause, append_sql_sku_category_clause
+
+    cr_clauses: list[str] = []
+    cr_params: dict[str, Any] = {}
+    ci_clauses: list[str] = []
+    ci_params: dict[str, Any] = {}
+    mq_clauses = ["mq.status = 'QUARANTINED'"]
+    mq_params: dict[str, Any] = {}
+
+    in_scope = append_sql_sku_category_clause(
+        allowed_categories, cr_clauses, cr_params, sku_expr="cr.sku"
+    )
+    append_sql_commodity_category_clause(
+        allowed_categories, ci_clauses, ci_params, commodity_expr="ci.commodity_id"
+    )
+    append_sql_commodity_category_clause(
+        allowed_categories, mq_clauses, mq_params, commodity_expr="mq.commodity_id"
+    )
+    if not in_scope:
+        out: dict[str, Any] = {
+            "by_status": {},
+            "by_action": {},
+            "pending_escalations": 0,
+            "instrument_count": 0,
+            "quarantined_quotes": 0,
+            "execution_status": "DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED",
+            "data_classification": "ESTIMATE",
+        }
+        if allowed_categories is not None:
+            out["scoped"] = True
+        return out
+
+    cr_where = f"WHERE {' AND '.join(cr_clauses)}" if cr_clauses else ""
+    cr_and = f"AND {' AND '.join(cr_clauses)}" if cr_clauses else ""
+    ci_where = f"WHERE {' AND '.join(ci_clauses)}" if ci_clauses else ""
+    mq_where = f"WHERE {' AND '.join(mq_clauses)}"
     with engine.connect() as conn:
-        by_status = {r[0]: int(r[1]) for r in conn.execute(text("SELECT status, COUNT(*) FROM commodity.recommendation GROUP BY status")).all()}
-        by_action = {r[0]: int(r[1]) for r in conn.execute(text("SELECT recommended_action, COUNT(*) FROM commodity.recommendation GROUP BY recommended_action")).all()}
-        esc = int(conn.execute(text("SELECT COUNT(*) FROM commodity.recommendation WHERE escalation_required = true AND status = 'PENDING'")).scalar_one())
-        inst_cnt = int(conn.execute(text("SELECT COUNT(*) FROM commodity.instrument")).scalar_one())
-        q_cnt = int(conn.execute(text("SELECT COUNT(*) FROM commodity.market_quote WHERE status = 'QUARANTINED'")).scalar_one())
-    return {
+        by_status = {
+            r[0]: int(r[1])
+            for r in conn.execute(
+                text(f"SELECT cr.status, COUNT(*) FROM commodity.recommendation cr {cr_where} GROUP BY cr.status"),
+                cr_params,
+            ).all()
+        }
+        by_action = {
+            r[0]: int(r[1])
+            for r in conn.execute(
+                text(f"SELECT cr.recommended_action, COUNT(*) FROM commodity.recommendation cr {cr_where} GROUP BY cr.recommended_action"),
+                cr_params,
+            ).all()
+        }
+        esc = int(
+            conn.execute(
+                text(f"SELECT COUNT(*) FROM commodity.recommendation cr WHERE cr.escalation_required = true AND cr.status = 'PENDING' {cr_and}"),
+                cr_params,
+            ).scalar_one()
+        )
+        inst_cnt = int(
+            conn.execute(
+                text(f"SELECT COUNT(*) FROM commodity.instrument ci {ci_where}"),
+                ci_params,
+            ).scalar_one()
+        )
+        q_cnt = int(
+            conn.execute(
+                text(f"SELECT COUNT(*) FROM commodity.market_quote mq {mq_where}"),
+                mq_params,
+            ).scalar_one()
+        )
+    out = {
         "by_status": by_status,
         "by_action": by_action,
         "pending_escalations": esc,
@@ -311,6 +378,9 @@ def summary(engine: Engine) -> dict[str, Any]:
         "execution_status": "DISABLED_NO_PROCUREMENT_OR_PRICE_EXECUTED",
         "data_classification": "ESTIMATE",
     }
+    if allowed_categories is not None:
+        out["scoped"] = True
+    return out
 
 
 def list_recommendations(

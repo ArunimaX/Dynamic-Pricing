@@ -660,8 +660,9 @@ def _decide_recommendation_in_tx(
                     reason_codes=dedup_reasons,
                     requires_regeneration=True,
                 )
-        # Phase 2E-F (F05): enforce director-only authority on escalated approvals server-side
-        if outcome == "APPROVED" and row["escalation_required"] and actor_role != "category_director":
+        # Phase 2E-F (F05) & Batch 4 (SEC-006): enforce director-only authority on ALL escalated
+        # approvals AND rejections server-side.
+        if row["escalation_required"] and actor_role != "category_director":
             raise CommercialAuthorityError(
                 f"escalated recommendation requires category_director role (got {actor_role!r})"
             )
@@ -796,8 +797,12 @@ def list_escalations(
     return [dict(r) for r in rows]
 
 
-def summary(engine: Engine) -> dict[str, Any]:
-    """Compute exact, non-double-counted commercial summary counters.
+def summary(
+    engine: Engine,
+    *,
+    allowed_categories: frozenset[str] | set[str] | None = None,
+) -> dict[str, Any]:
+    """Compute exact, non-double-counted, category-scoped commercial summary counters.
 
     Authoritative escalation rule (Phase 7C-3):
     - `pending_escalations` / `awaiting_director` count ONLY persisted OPEN rows in
@@ -805,25 +810,65 @@ def summary(engine: Engine) -> dict[str, Any]:
     - `legacy_escalations_needing_reconciliation` counts PENDING rows with
       `escalation_required=true` and NO persisted `collaboration.team_escalation` row.
     """
+    from infra.scoping import append_sql_category_clause
+
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    in_scope = append_sql_category_clause(allowed_categories, clauses, params, column="r.category")
+
     with engine.connect() as conn:
+        has_table = has_team_escalation_table(conn)
+        if not in_scope:
+            out: dict[str, Any] = {
+                "by_status": {},
+                "by_action": {},
+                "total_recommendations": 0,
+                "pending_escalations": 0,
+                "awaiting_director": 0,
+                "awaiting_manager": 0,
+                "legacy_escalations_needing_reconciliation": 0,
+                "team_review_schema_available": has_table,
+                "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
+                "data_classification": "ESTIMATE",
+            }
+            if allowed_categories is not None:
+                out["scoped"] = True
+            return out
+
+        where_r = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        and_r = f"AND {' AND '.join(clauses)}" if clauses else ""
         by_status = {
             r[0]: int(r[1])
-            for r in conn.execute(text("SELECT status, COUNT(*) FROM commercial.recommendation GROUP BY status")).all()
+            for r in conn.execute(
+                text(f"SELECT r.status, COUNT(*) FROM commercial.recommendation r {where_r} GROUP BY r.status"),
+                params,
+            ).all()
         }
         by_action = {
             r[0]: int(r[1])
-            for r in conn.execute(text("SELECT selected_action, COUNT(*) FROM commercial.recommendation GROUP BY selected_action")).all()
+            for r in conn.execute(
+                text(f"SELECT r.selected_action, COUNT(*) FROM commercial.recommendation r {where_r} GROUP BY r.selected_action"),
+                params,
+            ).all()
         }
         total_recs = sum(by_status.values())
-        has_table = has_team_escalation_table(conn)
         if has_table:
             open_escalations = int(
-                conn.execute(text("SELECT COUNT(*) FROM collaboration.team_escalation WHERE status = 'OPEN'")).scalar_one()
+                conn.execute(
+                    text(
+                        f"""
+                        SELECT COUNT(*) FROM collaboration.team_escalation e
+                        JOIN commercial.recommendation r ON r.recommendation_id = e.recommendation_id
+                        WHERE e.status = 'OPEN' {and_r}
+                        """
+                    ),
+                    params,
+                ).scalar_one()
             )
             legacy_reconcile = int(
                 conn.execute(
                     text(
-                        """
+                        f"""
                         SELECT COUNT(*) FROM commercial.recommendation r
                         WHERE r.status = 'PENDING'
                           AND r.escalation_required = true
@@ -831,14 +876,16 @@ def summary(engine: Engine) -> dict[str, Any]:
                               SELECT 1 FROM collaboration.team_escalation e
                               WHERE e.recommendation_id = r.recommendation_id
                           )
+                          {and_r}
                         """
-                    )
+                    ),
+                    params,
                 ).scalar_one()
             )
             awaiting_manager = int(
                 conn.execute(
                     text(
-                        """
+                        f"""
                         SELECT COUNT(*) FROM commercial.recommendation r
                         WHERE r.status = 'PENDING'
                           AND r.escalation_required = false
@@ -846,23 +893,31 @@ def summary(engine: Engine) -> dict[str, Any]:
                               SELECT 1 FROM collaboration.team_escalation e
                               WHERE e.recommendation_id = r.recommendation_id AND e.status = 'OPEN'
                           )
+                          {and_r}
                         """
-                    )
+                    ),
+                    params,
                 ).scalar_one()
             )
         else:
             open_escalations = 0
             legacy_reconcile = int(
                 conn.execute(
-                    text("SELECT COUNT(*) FROM commercial.recommendation WHERE status = 'PENDING' AND escalation_required = true")
+                    text(
+                        f"SELECT COUNT(*) FROM commercial.recommendation r WHERE r.status = 'PENDING' AND r.escalation_required = true {and_r}"
+                    ),
+                    params,
                 ).scalar_one()
             )
             awaiting_manager = int(
                 conn.execute(
-                    text("SELECT COUNT(*) FROM commercial.recommendation WHERE status = 'PENDING' AND escalation_required = false")
+                    text(
+                        f"SELECT COUNT(*) FROM commercial.recommendation r WHERE r.status = 'PENDING' AND r.escalation_required = false {and_r}"
+                    ),
+                    params,
                 ).scalar_one()
             )
-    return {
+    out = {
         "by_status": by_status,
         "by_action": by_action,
         "total_recommendations": total_recs,
@@ -874,3 +929,6 @@ def summary(engine: Engine) -> dict[str, Any]:
         "execution_status": "DISABLED_NO_COMMERCIAL_ACTION_EXECUTED",
         "data_classification": "ESTIMATE",
     }
+    if allowed_categories is not None:
+        out["scoped"] = True
+    return out

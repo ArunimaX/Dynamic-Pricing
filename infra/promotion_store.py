@@ -366,8 +366,10 @@ def record_decision(
             "shown_checksum does not match persisted recommendation content_checksum",
             reason_codes=["CHECKSUM_MISMATCH", "REGENERATION_OR_REFRESH_REQUIRED"],
         )
-    if decision == "APPROVED" and row["requires_escalation"] and decided_role != "category_director":
-        raise PermissionError("category_director role required to approve escalated promotion recommendation")
+    if row["requires_escalation"] and decided_role != "category_director":
+        raise PermissionError(
+            f"category_director role required to decide escalated promotion recommendation (got {decided_role!r})"
+        )
 
     if decision == "APPROVED" and row["action"] in _ACTIONABLE_ACTIONS:
         pol, cur_pol_digest = load_promotion_policy()
