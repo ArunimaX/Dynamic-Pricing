@@ -932,6 +932,7 @@ def load_inventory_evidence(
         if location_id:
             params["loc"] = location_id
 
+        # Optional filter toggles (wv_filter/wv_filter_m) are internal static literals; values bound.
         if location_id:
             mv_rows = conn.execute(
                 text(f"""
@@ -955,7 +956,7 @@ def load_inventory_evidence(
                           OR COALESCE(m.transfer_ref, o.transfer_ref) IN (SELECT tref FROM loc_refs)
                       )
                     ORDER BY m.event_time, m.idempotency_key
-                """),
+                """),  # nosec B608
                 params,
             ).mappings().all()
         else:
@@ -967,7 +968,7 @@ def load_inventory_evidence(
                     FROM inventory.stock_movement
                     WHERE scenario_id = :sc AND sku = :sku {wv_filter}
                     ORDER BY event_time, idempotency_key
-                """),
+                """),  # nosec B608
                 params,
             ).mappings().all()
 
@@ -981,7 +982,7 @@ def load_inventory_evidence(
                 FROM inventory.reservation
                 WHERE scenario_id = :sc AND sku = :sku {wv_filter} {loc_filter}
                 ORDER BY created_at, idempotency_key
-            """),
+            """),  # nosec B608
             params,
         ).mappings().all()
 
@@ -995,7 +996,7 @@ def load_inventory_evidence(
                 FROM inventory.inbound_shipment
                 WHERE scenario_id = :sc AND sku = :sku {wv_filter} {dest_filter}
                 ORDER BY ordered_at, idempotency_key
-            """),
+            """),  # nosec B608
             params,
         ).mappings().all()
         sh_ids = [r["shipment_id"] for r in sh_rows]

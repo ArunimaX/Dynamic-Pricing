@@ -434,10 +434,11 @@ def list_my_submissions(
         clauses.append("status = :status")
         params["status"] = status
     where = " AND ".join(clauses)
+    # Predicates assembled strictly from internal literals; all values bound via params.
     with engine.connect() as conn:
-        total = int(conn.execute(text(f"SELECT count(*) FROM collaboration.submission WHERE {where}"), params).scalar() or 0)
+        total = int(conn.execute(text(f"SELECT count(*) FROM collaboration.submission WHERE {where}"), params).scalar() or 0)  # nosec B608
         rows = conn.execute(
-            text(f"SELECT * FROM collaboration.submission WHERE {where} ORDER BY updated_at DESC, submission_id DESC LIMIT :limit OFFSET :offset"),
+            text(f"SELECT * FROM collaboration.submission WHERE {where} ORDER BY updated_at DESC, submission_id DESC LIMIT :limit OFFSET :offset"),  # nosec B608
             params,
         ).mappings().all()
     return {"items": [_serialize_submission(r) for r in rows], "limit": limit, "offset": offset, "total": total}
@@ -468,10 +469,11 @@ def list_team_submissions(
         clauses.append("status = :status")
         params["status"] = status
     where = " AND ".join(clauses)
+    # Predicates assembled strictly from internal literals; all values bound via params.
     with engine.connect() as conn:
-        total = int(conn.execute(text(f"SELECT count(*) FROM collaboration.submission WHERE {where}"), params).scalar() or 0)
+        total = int(conn.execute(text(f"SELECT count(*) FROM collaboration.submission WHERE {where}"), params).scalar() or 0)  # nosec B608
         rows = conn.execute(
-            text(f"SELECT * FROM collaboration.submission WHERE {where} ORDER BY submitted_at DESC NULLS LAST, submission_id DESC LIMIT :limit OFFSET :offset"),
+            text(f"SELECT * FROM collaboration.submission WHERE {where} ORDER BY submitted_at DESC NULLS LAST, submission_id DESC LIMIT :limit OFFSET :offset"),  # nosec B608
             params,
         ).mappings().all()
     return {"items": [_serialize_submission(r) for r in rows], "limit": limit, "offset": offset, "total": total}
@@ -874,8 +876,9 @@ def list_team_escalations(
         clauses.append("e.status = :status")
         params["status"] = status
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from internal literals; all values bound via params.
     with engine.connect() as conn:
-        total = int(conn.execute(text(f"SELECT count(*) FROM collaboration.team_escalation e {where}"), params).scalar() or 0)
+        total = int(conn.execute(text(f"SELECT count(*) FROM collaboration.team_escalation e {where}"), params).scalar() or 0)  # nosec B608
         rows = conn.execute(
             text(
                 f"""
@@ -887,7 +890,7 @@ def list_team_escalations(
                 {where}
                 ORDER BY (e.status = 'OPEN') DESC, e.created_at DESC, e.escalation_id DESC
                 LIMIT :limit OFFSET :offset
-                """
+                """  # nosec B608
             ),
             params,
         ).mappings().all()
@@ -1048,6 +1051,7 @@ def list_workflow_notifications(
     if where is None:
         return {"items": [], "limit": limit, "unread_count": 0, "total": 0}
     eff_read = "CASE WHEN n.recipient_actor_id IS NOT NULL THEN n.read_at ELSE r.read_at END"
+    # Static SQL CASE/scope literals only; :aid, :role, :cats, :limit bound via params.
     with engine.connect() as conn:
         rows = conn.execute(
             text(
@@ -1071,7 +1075,7 @@ def list_workflow_notifications(
                 WHERE {where}
                 ORDER BY n.created_at DESC, n.notification_id DESC
                 LIMIT :limit
-                """
+                """  # nosec B608
             ),
             params,
         ).mappings().all()
@@ -1086,7 +1090,7 @@ def list_workflow_notifications(
                   ON r.notification_id = n.notification_id
                  AND r.recipient_actor_id = :aid
                 WHERE {where}
-                """
+                """  # nosec B608
             ),
             params,
         ).mappings().one()
@@ -1124,13 +1128,14 @@ def mark_workflow_notification_read(
         raise CollabNotFound("notification not found")
 
     with engine.begin() as conn:
+        # Static scope literals only; :nid, :aid, :role, :cats bound via params.
         target = conn.execute(
             text(
                 f"""
                 SELECT n.*
                 FROM collaboration.notification n
                 WHERE n.notification_id = :nid AND {where}
-                """
+                """  # nosec B608
             ),
             params,
         ).mappings().first()

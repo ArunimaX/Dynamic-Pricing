@@ -299,12 +299,13 @@ def list_instruments(
     ):
         return []
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.instrument {where}
             ORDER BY commodity_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -330,12 +331,13 @@ def list_quotes(
     if status:
         clauses.append("status = :st"); params["st"] = status
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.market_quote {where}
             ORDER BY effective_at DESC, source_revision DESC, quote_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -361,12 +363,13 @@ def list_exposures(
     if commodity_id:
         clauses.append("commodity_id = :cid"); params["cid"] = commodity_id
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.product_exposure {where}
             ORDER BY sku, commodity_id, exposure_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -377,12 +380,13 @@ def list_forecasts(
     params: dict[str, Any] = {"lim": limit, "off": offset}
     if commodity_id:
         params["cid"] = commodity_id
+    # Static filter toggle only; all filter values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.forecast_run {where}
             ORDER BY origin_date DESC, created_at DESC, run_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -408,10 +412,11 @@ def list_cost_estimates(
     if commodity_id:
         clauses.append("commodity_id = :cid"); params["cid"] = commodity_id
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.cost_estimate {where}
             ORDER BY as_of_date DESC, created_at DESC, estimate_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]

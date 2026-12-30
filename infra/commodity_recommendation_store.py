@@ -337,35 +337,36 @@ def summary(
     ci_where = f"WHERE {' AND '.join(ci_clauses)}" if ci_clauses else ""
     mq_where = f"WHERE {' AND '.join(mq_clauses)}"
     with engine.connect() as conn:
+        # Predicates assembled strictly from validated internal clauses; all values bound via params.
         by_status = {
             r[0]: int(r[1])
             for r in conn.execute(
-                text(f"SELECT cr.status, COUNT(*) FROM commodity.recommendation cr {cr_where} GROUP BY cr.status"),
+                text(f"SELECT cr.status, COUNT(*) FROM commodity.recommendation cr {cr_where} GROUP BY cr.status"),  # nosec B608
                 cr_params,
             ).all()
         }
         by_action = {
             r[0]: int(r[1])
             for r in conn.execute(
-                text(f"SELECT cr.recommended_action, COUNT(*) FROM commodity.recommendation cr {cr_where} GROUP BY cr.recommended_action"),
+                text(f"SELECT cr.recommended_action, COUNT(*) FROM commodity.recommendation cr {cr_where} GROUP BY cr.recommended_action"),  # nosec B608
                 cr_params,
             ).all()
         }
         esc = int(
             conn.execute(
-                text(f"SELECT COUNT(*) FROM commodity.recommendation cr WHERE cr.escalation_required = true AND cr.status = 'PENDING' {cr_and}"),
+                text(f"SELECT COUNT(*) FROM commodity.recommendation cr WHERE cr.escalation_required = true AND cr.status = 'PENDING' {cr_and}"),  # nosec B608
                 cr_params,
             ).scalar_one()
         )
         inst_cnt = int(
             conn.execute(
-                text(f"SELECT COUNT(*) FROM commodity.instrument ci {ci_where}"),
+                text(f"SELECT COUNT(*) FROM commodity.instrument ci {ci_where}"),  # nosec B608
                 ci_params,
             ).scalar_one()
         )
         q_cnt = int(
             conn.execute(
-                text(f"SELECT COUNT(*) FROM commodity.market_quote mq {mq_where}"),
+                text(f"SELECT COUNT(*) FROM commodity.market_quote mq {mq_where}"),  # nosec B608
                 mq_params,
             ).scalar_one()
         )
@@ -411,12 +412,13 @@ def list_recommendations(
     if evidence_quality:
         clauses.append("evidence_quality = :eq"); params["eq"] = evidence_quality
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.recommendation {where}
             ORDER BY business_date DESC, created_at DESC, recommendation_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -454,11 +456,12 @@ def list_escalations(
     ):
         return []
     where = f"WHERE {' AND '.join(clauses)}"
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commodity.recommendation
             {where}
             ORDER BY business_date DESC, created_at DESC, recommendation_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]

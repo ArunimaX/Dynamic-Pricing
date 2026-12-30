@@ -128,6 +128,7 @@ def claim_deliveries(
     if consumer_id:
         params["cid"] = consumer_id
 
+    # consumer_filter is a hardcoded literal or empty string; :lim and :cid are bound.
     rows = conn.execute(text(f"""
         SELECT d.delivery_id, d.event_id, d.consumer_id, d.attempt_count, d.lease_generation,
                o.event_type, o.schema_version, o.producer, o.aggregate_type, o.aggregate_id,
@@ -158,7 +159,7 @@ def claim_deliveries(
         ORDER BY d.next_attempt_at, o.occurred_at, d.delivery_id
         LIMIT :lim
         FOR UPDATE OF d SKIP LOCKED
-    """), params).mappings().all()
+    """), params).mappings().all()  # nosec B608
 
     claimed: list[ClaimedDelivery] = []
     for r in rows:

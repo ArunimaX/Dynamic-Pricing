@@ -411,12 +411,13 @@ def list_forecast_runs(
     params: dict[str, Any] = {"lim": limit, "off": offset}
     if world_version:
         params["wv"] = world_version
+    # Static filter toggle only; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.forecast_run {where}
             ORDER BY origin_date DESC, created_at DESC, run_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -454,12 +455,13 @@ def list_forecasts(
     if origin_date:
         clauses.append("origin_date = :od"); params["od"] = origin_date
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.daily_forecast {where}
             ORDER BY origin_date DESC, sku, store_id, horizon_step, forecast_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -498,12 +500,13 @@ def list_inventory_risks(
     if risk_classification:
         clauses.append("risk_classification = :rc"); params["rc"] = risk_classification
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.inventory_risk_assessment {where}
             ORDER BY origin_date DESC, sku, location_id, risk_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -529,12 +532,13 @@ def list_replenishment_estimates(
     if location_id:
         clauses.append("location_id = :loc"); params["loc"] = location_id
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM forecasting.replenishment_estimate {where}
             ORDER BY origin_date DESC, sku, location_id, estimate_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 

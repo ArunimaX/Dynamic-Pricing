@@ -63,11 +63,17 @@ def set_subscription_active(
 
 
 def list_subscriptions(conn: Connection, *, active_only: bool = False) -> list[dict]:
-    where = "WHERE is_active = true" if active_only else ""
-    rows = conn.execute(text(f"""
-        SELECT subscription_id, consumer_id, event_type, schema_version, is_active, activated_at, updated_at, description
-        FROM events.subscription
-        {where}
-        ORDER BY consumer_id, event_type, schema_version
-    """)).mappings().all()
+    if active_only:
+        rows = conn.execute(text("""
+            SELECT subscription_id, consumer_id, event_type, schema_version, is_active, activated_at, updated_at, description
+            FROM events.subscription
+            WHERE is_active = true
+            ORDER BY consumer_id, event_type, schema_version
+        """)).mappings().all()
+    else:
+        rows = conn.execute(text("""
+            SELECT subscription_id, consumer_id, event_type, schema_version, is_active, activated_at, updated_at, description
+            FROM events.subscription
+            ORDER BY consumer_id, event_type, schema_version
+        """)).mappings().all()
     return [dict(r) for r in rows]

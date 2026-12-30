@@ -593,6 +593,7 @@ def products(engine: Engine) -> list[dict[str, Any]]:
 
 
 def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, Any]]:
+    # Static WHERE toggle only; :status value bound.
     sql = f"""
         SELECT r.id, r.agent, r.action_type, r.scope_key, r.scope, r.status, r.confidence,
                r.narrative_source, r.as_of_date, r.created_at, r.expires_at,
@@ -617,7 +618,7 @@ def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, A
         LEFT JOIN recs.impact i ON i.recommendation_id = r.id AND i.metric = 'gross_margin'
                                AND i.option_name = r.proposal->>'recommended_option'
         {"WHERE r.status = :status" if status else ""}
-        ORDER BY (r.status = 'PENDING') DESC, r.confidence DESC, r.scope_key ASC, r.created_at DESC"""
+        ORDER BY (r.status = 'PENDING') DESC, r.confidence DESC, r.scope_key ASC, r.created_at DESC"""  # nosec B608
     with engine.connect() as conn:
         now = clock.business_now(conn)
         rows = conn.execute(text(sql), {"status": status} if status else {}).mappings()
@@ -631,7 +632,8 @@ def list_recommendations(engine: Engine, status: str | None) -> list[dict[str, A
 
 def _detail(conn: Connection, rec_id: UUID, *, lock: bool = False,
             now: datetime | None = None, evaluate: bool = True) -> dict[str, Any]:
-    row = conn.execute(text(f"SELECT {REC_COLUMNS} FROM recs.recommendation r WHERE r.id = :id"
+    # REC_COLUMNS is an internal constant and lock toggles static 'FOR UPDATE'; :id is bound.
+    row = conn.execute(text(f"SELECT {REC_COLUMNS} FROM recs.recommendation r WHERE r.id = :id"  # nosec B608
                             + (" FOR UPDATE" if lock else "")), {"id": rec_id}).mappings().first()
     if row is None:
         raise NotFound(str(rec_id))
@@ -661,13 +663,14 @@ def get_recommendation(engine: Engine, rec_id: UUID) -> dict[str, Any]:
 
 
 def list_conflicts(engine: Engine, status: str | None = None) -> list[dict[str, Any]]:
+    # Static WHERE toggle only; :status value bound.
     sql = f"""
         SELECT id, existing_recommendation_id, cycle_id, agent, action_type, scope_key, sku,
                as_of_date, existing_fingerprint, incoming_fingerprint, existing_status,
                conflict_reason, incoming_payload, status, detected_at
         FROM recs.revision_conflict
         {"WHERE status = :status" if status else ""}
-        ORDER BY detected_at DESC"""
+        ORDER BY detected_at DESC"""  # nosec B608
     with engine.connect() as conn:
         return [_jsonable(dict(r)) for r in conn.execute(text(sql), {"status": status} if status else {}).mappings()]
 
@@ -711,9 +714,10 @@ def audit_log(
         )
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with engine.connect() as conn:
+        # Predicates assembled strictly from internal literals; all filter values bound.
         rows = conn.execute(
             text(
-                f"SELECT seq, ts, actor, action, subject, payload, prev_hash, hash "
+                f"SELECT seq, ts, actor, action, subject, payload, prev_hash, hash "  # nosec B608
                 f"FROM audit.log {where} ORDER BY seq DESC LIMIT :limit"
             ),
             params,

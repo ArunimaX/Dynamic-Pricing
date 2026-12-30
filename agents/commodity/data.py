@@ -87,10 +87,9 @@ def load_commodity_evidence(
     if exposure is None:
         missing.append(f"MISSING_EXPOSURE:{sku}:{commodity_id}")
 
-    kc_clause = "AND published_at <= :kc AND ingested_at <= :kc"
     params = {"cid": commodity_id, "bd": business_date}
     params["kc"] = knowledge_cutoff or datetime.combine(business_date, datetime.max.time(), tzinfo=UTC)
-    q_rows = conn.execute(text(f"""
+    q_rows = conn.execute(text("""
         SELECT DISTINCT ON (source_id, source_obs_id)
                quote_id, commodity_id, effective_at, price, currency, unit,
                normalized_price_gbp, canonical_unit, fx_quote_id, fx_rate_applied,
@@ -100,7 +99,7 @@ def load_commodity_evidence(
           AND status = 'VALID'
           AND normalized_price_gbp IS NOT NULL
           AND (effective_at AT TIME ZONE 'UTC')::date <= :bd
-          {kc_clause}
+          AND published_at <= :kc AND ingested_at <= :kc
         ORDER BY source_id, source_obs_id, source_revision DESC
     """), params).mappings().all()
 

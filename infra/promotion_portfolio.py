@@ -420,8 +420,9 @@ def list_portfolio_plans(
         clauses.append("scenario_id = :sc")
         params["sc"] = scenario_id
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Static WHERE predicates only; all filter values bound via params.
     rows = conn.execute(
-        text(f"SELECT * FROM promotion.portfolio_plan {where} ORDER BY created_at DESC LIMIT :lim OFFSET :off"),
+        text(f"SELECT * FROM promotion.portfolio_plan {where} ORDER BY created_at DESC LIMIT :lim OFFSET :off"),  # nosec B608
         params,
     ).mappings().all()
     return [dict(r) for r in rows]

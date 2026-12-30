@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -42,6 +43,28 @@ def filter_by_category(
     return [item for item in items if category_in_scope(principal, category_fn(item))]
 
 
+_SAFE_SQL_IDENT_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$"
+)
+_SAFE_PARAM_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _validate_sql_ident(ident: str, *, label: str, require_qualified: bool = False) -> str:
+    if not isinstance(ident, str) or not _SAFE_SQL_IDENT_RE.fullmatch(ident):
+        raise ValueError(f"Unsafe SQL identifier for {label}: {ident!r}")
+    if require_qualified and "." not in ident:
+        raise ValueError(
+            f"{label} must be table-qualified to avoid subquery column shadowing, got {ident!r}"
+        )
+    return ident
+
+
+def _validate_param_name(param_name: str) -> str:
+    if not isinstance(param_name, str) or not _SAFE_PARAM_RE.fullmatch(param_name):
+        raise ValueError(f"Unsafe SQL bind parameter name: {param_name!r}")
+    return param_name
+
+
 def append_sql_category_clause(
     allowed_categories: frozenset[str] | set[str] | None,
     clauses: list[str],
@@ -58,8 +81,10 @@ def append_sql_category_clause(
         return True
     if not allowed_categories:
         return False
-    clauses.append(f"{column} = ANY(:{param_name})")
-    params[param_name] = sorted(allowed_categories)
+    safe_col = _validate_sql_ident(column, label="column")
+    safe_param = _validate_param_name(param_name)
+    clauses.append(f"{safe_col} = ANY(:{safe_param})")
+    params[safe_param] = sorted(allowed_categories)
     return True
 
 
@@ -80,15 +105,14 @@ def append_sql_sku_category_clause(
         return True
     if not allowed_categories:
         return False
-    if "." not in sku_expr:
-        raise ValueError(
-            f"sku_expr must be table-qualified to avoid subquery column shadowing, got {sku_expr!r}"
-        )
+    safe_expr = _validate_sql_ident(sku_expr, label="sku_expr", require_qualified=True)
+    safe_param = _validate_param_name(param_name)
+    # Identifers validated strictly against _SAFE_SQL_IDENT_RE/_SAFE_PARAM_RE; categories bound via :_allowed_cats.
     clauses.append(
-        f"EXISTS (SELECT 1 FROM core.product _cp "
-        f"WHERE _cp.sku = {sku_expr} AND _cp.category = ANY(:{param_name}))"
+        "EXISTS (SELECT 1 FROM core.product _cp "  # nosec B608
+        f"WHERE _cp.sku = {safe_expr} AND _cp.category = ANY(:{safe_param}))"
     )
-    params[param_name] = sorted(allowed_categories)
+    params[safe_param] = sorted(allowed_categories)
     return True
 
 
@@ -109,18 +133,17 @@ def append_sql_commodity_category_clause(
         return True
     if not allowed_categories:
         return False
-    if "." not in commodity_expr:
-        raise ValueError(
-            f"commodity_expr must be table-qualified to avoid subquery column shadowing, got {commodity_expr!r}"
-        )
+    safe_expr = _validate_sql_ident(commodity_expr, label="commodity_expr", require_qualified=True)
+    safe_param = _validate_param_name(param_name)
+    # Identifers validated strictly against _SAFE_SQL_IDENT_RE/_SAFE_PARAM_RE; categories bound via :_allowed_cats.
     clauses.append(
-        f"EXISTS ("
-        f"SELECT 1 FROM commodity.product_exposure _pe "
-        f"JOIN core.product _cp ON _cp.sku = _pe.sku "
-        f"WHERE _pe.commodity_id = {commodity_expr} AND _cp.category = ANY(:{param_name})"
-        f")"
+        "EXISTS ("
+        "SELECT 1 FROM commodity.product_exposure _pe "
+        "JOIN core.product _cp ON _cp.sku = _pe.sku "
+        f"WHERE _pe.commodity_id = {safe_expr} AND _cp.category = ANY(:{safe_param})"  # nosec B608
+        ")"
     )
-    params[param_name] = sorted(allowed_categories)
+    params[safe_param] = sorted(allowed_categories)
     return True
 
 

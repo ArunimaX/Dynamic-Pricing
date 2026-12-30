@@ -1,0 +1,19 @@
+# Individually verified false-positive Gitleaks fingerprints in Git history
+# (no blanket path/rule allowlists; zero genuine secrets present).
+#
+# 1. Ephemeral local/CI service-container test password in GitHub Actions workflow:
+c46693c6135ae9693469ee80ad7fd8f29af66811:.github/workflows/ci.yml:generic-api-key:55
+c46693c6135ae9693469ee80ad7fd8f29af66811:.github/workflows/ci.yml:generic-api-key:199
+#
+# 2. Historical synthetic idempotency keys in removed recovery scripts (commit 9dcd213c):
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:scripts/populate_recovery_world.py:generic-api-key:123
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:scripts/populate_recovery_world.py:generic-api-key:139
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:scripts/verify_db_recovery.py:generic-api-key:205
+#
+# 3. Historical synthetic recommendation UUIDs in removed test fixture (commit 9dcd213c):
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:tests/fixtures/phase51_final_r2_bundle_tpl.json:generic-api-key:3443
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:tests/fixtures/phase51_final_r2_bundle_tpl.json:generic-api-key:3503
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:tests/fixtures/phase51_final_r2_bundle_tpl.json:generic-api-key:3523
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:tests/fixtures/phase51_final_r2_bundle_tpl.json:generic-api-key:3546
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:tests/fixtures/phase51_final_r2_bundle_tpl.json:generic-api-key:3573
+9dcd213c8ac413c3df1c3d6462fe6915d05c0ab9:tests/fixtures/phase51_final_r2_bundle_tpl.json:generic-api-key:3600

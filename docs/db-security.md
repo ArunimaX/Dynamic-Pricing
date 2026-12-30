@@ -77,3 +77,9 @@ When `APP_ENV` is `staging` or `production`, `validate_database_url()` and `infr
 - **Server certificate & SAN requirements:** PostgreSQL's server certificate must be signed by that trusted CA and include the exact database connection hostname (or IP) in its X.509 **Subject Alternative Name (SAN)** extension (`DNS:<pg-hostname>` or `IP:<pg-ip>`). Certificates lacking matching SANs or carrying only Common Name fail `verify-full`.
 - **Certificate rotation:** Combine old + new CA certificates into the mounted CA bundle prior to server certificate swap, rotate the server cert cleanly, reload PostgreSQL (`pg_reload_conf()`), and remove the retired CA after all nodes use the new chain.
 - **Connection verification & failure behavior:** On wrong CA, expired server cert, or hostname mismatch, `psycopg` aborts the TLS handshake before sending credentials, and `/api/ready` fails closed with HTTP `503` without exposing DSNs, business metrics, or certificate details.
+
+---
+
+## 5. Backup, Recovery, and Audit Verification Runbook
+
+See [Operational Security Guide & Runbooks — PostgreSQL Backup and Recovery](operational-security.md#3-postgresql-backup-and-recovery-runbook) for the documented logical/PITR backup strategy, KMS encryption separation, WAL archiving, ordered restore steps (`uc4_migrator`), post-restore `audit.verify_chain()` and Migration 019 trigger verification (`uc4_readonly`), and quarterly isolated restore drill requirements.

@@ -96,11 +96,12 @@ def register_promotion_routes(
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         esc_where = f"{where} AND status='PENDING' AND requires_escalation=true" if where else "WHERE status='PENDING' AND requires_escalation=true"
         with engine_fn().connect() as conn:
+            # Static WHERE predicates only; all filter values bound via params.
             counts = {
                 str(r[0]): int(r[1])
-                for r in conn.execute(text(f"SELECT status, count(*) FROM promotion.recommendation {where} GROUP BY status"), params).all()
+                for r in conn.execute(text(f"SELECT status, count(*) FROM promotion.recommendation {where} GROUP BY status"), params).all()  # nosec B608
             }
-            esc = int(conn.execute(text(f"SELECT count(*) FROM promotion.recommendation {esc_where}"), params).scalar_one())
+            esc = int(conn.execute(text(f"SELECT count(*) FROM promotion.recommendation {esc_where}"), params).scalar_one())  # nosec B608
             return {
                 "counts_by_status": counts,
                 "pending_escalations": esc,
@@ -153,6 +154,7 @@ def register_promotion_routes(
                 sku_clause = "AND h.sku = :sku"
                 params["sku"] = sku
             with engine_fn().connect() as conn:
+                # sku_clause is an internal static literal or empty string; values bound.
                 rows = conn.execute(
                     text(f"""
                         SELECT h.*
@@ -161,7 +163,7 @@ def register_promotion_routes(
                         WHERE p.category = ANY(:allowed) {sku_clause}
                         ORDER BY h.window_start DESC
                         LIMIT :lim OFFSET :off
-                    """),
+                    """),  # nosec B608
                     params,
                 ).mappings().all()
                 return {"items": [_row_to_dict(r) for r in rows], "limit": limit, "offset": offset}
@@ -207,12 +209,13 @@ def register_promotion_routes(
             params["sc"] = scenario_id
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with engine_fn().connect() as conn:
+            # Static WHERE predicates only; all filter values bound via params.
             rows = conn.execute(
-                text(f"SELECT * FROM promotion.recommendation {where} ORDER BY created_at DESC LIMIT :lim OFFSET :off"),
+                text(f"SELECT * FROM promotion.recommendation {where} ORDER BY created_at DESC LIMIT :lim OFFSET :off"),  # nosec B608
                 params,
             ).mappings().all()
             total = int(conn.execute(
-                text(f"SELECT count(*) FROM promotion.recommendation {where}"),
+                text(f"SELECT count(*) FROM promotion.recommendation {where}"),  # nosec B608
                 {k: v for k, v in params.items() if k not in ("lim", "off")},
             ).scalar_one())
             return {"items": [_row_to_dict(r) for r in rows], "total": total, "limit": limit, "offset": offset}
@@ -339,6 +342,7 @@ def register_promotion_routes(
             res_clauses.append("b.currency = :cur")
             params["cur"] = currency
         with engine_fn().connect() as conn:
+            # Static WHERE predicates only; all filter values bound via params.
             rows = conn.execute(
                 text(f"""
                     SELECT r.recommendation_id, r.campaign_ref, r.world_version, r.scenario_id,
@@ -347,11 +351,11 @@ def register_promotion_routes(
                     FROM promotion.recommendation r
                     WHERE {' AND '.join(clauses)}
                     ORDER BY r.category, r.sku
-                """),
+                """),  # nosec B608
                 params,
             ).mappings().all()
             res_total = conn.execute(
-                text(f"SELECT COALESCE(SUM(b.reserved_amount), 0) FROM promotion.budget_reservation b WHERE {' AND '.join(res_clauses)}"),
+                text(f"SELECT COALESCE(SUM(b.reserved_amount), 0) FROM promotion.budget_reservation b WHERE {' AND '.join(res_clauses)}"),  # nosec B608
                 params,
             ).scalar_one()
             return {

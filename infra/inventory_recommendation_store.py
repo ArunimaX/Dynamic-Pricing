@@ -418,23 +418,24 @@ def summary(
     ir_where = f"WHERE {' AND '.join(ir_clauses)}" if ir_clauses else ""
     pc_where = f"WHERE {' AND '.join(pc_clauses)}"
     with engine.connect() as conn:
+        # Predicates assembled strictly from validated internal clauses; all values bound via params.
         by_status = {
             r[0]: int(r[1])
             for r in conn.execute(
-                text(f"SELECT ir.status, COUNT(*) FROM inventory.recommendation ir {ir_where} GROUP BY ir.status"),
+                text(f"SELECT ir.status, COUNT(*) FROM inventory.recommendation ir {ir_where} GROUP BY ir.status"),  # nosec B608
                 ir_params,
             ).all()
         }
         by_action = {
             r[0]: int(r[1])
             for r in conn.execute(
-                text(f"SELECT ir.action_type, COUNT(*) FROM inventory.recommendation ir {ir_where} GROUP BY ir.action_type"),
+                text(f"SELECT ir.action_type, COUNT(*) FROM inventory.recommendation ir {ir_where} GROUP BY ir.action_type"),  # nosec B608
                 ir_params,
             ).all()
         }
         active_committed = int(
             conn.execute(
-                text(f"SELECT COALESCE(SUM(pc.committed_qty), 0) FROM inventory.planning_commitment pc {pc_where}"),
+                text(f"SELECT COALESCE(SUM(pc.committed_qty), 0) FROM inventory.planning_commitment pc {pc_where}"),  # nosec B608
                 pc_params,
             ).scalar_one()
         )
@@ -472,12 +473,13 @@ def list_recommendations(
     if sku:
         clauses.append("sku = :sku"); params["sku"] = sku
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from validated internal clauses; all values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM inventory.recommendation {where}
             ORDER BY origin_date DESC, created_at DESC, recommendation_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 

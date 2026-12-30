@@ -746,12 +746,13 @@ def list_recommendations(
     if category:
         clauses.append("category = :cat"); params["cat"] = category
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    # Predicates assembled strictly from internal literals; all filter values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commercial.recommendation {where}
             ORDER BY origin_date DESC, created_at DESC, recommendation_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -787,13 +788,14 @@ def list_escalations(
     if not append_sql_category_clause(allowed_categories, clauses, params, column="category"):
         return []
     where = f"WHERE {' AND '.join(clauses)}"
+    # Predicates assembled strictly from internal literals; all filter values bound via params.
     with engine.connect() as conn:
         rows = conn.execute(text(f"""
             SELECT * FROM commercial.recommendation
             {where}
             ORDER BY origin_date DESC, created_at DESC, recommendation_id
             LIMIT :lim OFFSET :off
-        """), params).mappings().all()
+        """), params).mappings().all()  # nosec B608
     return [dict(r) for r in rows]
 
 
@@ -837,17 +839,18 @@ def summary(
 
         where_r = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         and_r = f"AND {' AND '.join(clauses)}" if clauses else ""
+        # Category scope predicates come from validated internal clauses; all values bound via params.
         by_status = {
             r[0]: int(r[1])
             for r in conn.execute(
-                text(f"SELECT r.status, COUNT(*) FROM commercial.recommendation r {where_r} GROUP BY r.status"),
+                text(f"SELECT r.status, COUNT(*) FROM commercial.recommendation r {where_r} GROUP BY r.status"),  # nosec B608
                 params,
             ).all()
         }
         by_action = {
             r[0]: int(r[1])
             for r in conn.execute(
-                text(f"SELECT r.selected_action, COUNT(*) FROM commercial.recommendation r {where_r} GROUP BY r.selected_action"),
+                text(f"SELECT r.selected_action, COUNT(*) FROM commercial.recommendation r {where_r} GROUP BY r.selected_action"),  # nosec B608
                 params,
             ).all()
         }
@@ -860,7 +863,7 @@ def summary(
                         SELECT COUNT(*) FROM collaboration.team_escalation e
                         JOIN commercial.recommendation r ON r.recommendation_id = e.recommendation_id
                         WHERE e.status = 'OPEN' {and_r}
-                        """
+                        """  # nosec B608
                     ),
                     params,
                 ).scalar_one()
@@ -877,7 +880,7 @@ def summary(
                               WHERE e.recommendation_id = r.recommendation_id
                           )
                           {and_r}
-                        """
+                        """  # nosec B608
                     ),
                     params,
                 ).scalar_one()
@@ -894,7 +897,7 @@ def summary(
                               WHERE e.recommendation_id = r.recommendation_id AND e.status = 'OPEN'
                           )
                           {and_r}
-                        """
+                        """  # nosec B608
                     ),
                     params,
                 ).scalar_one()
@@ -904,7 +907,7 @@ def summary(
             legacy_reconcile = int(
                 conn.execute(
                     text(
-                        f"SELECT COUNT(*) FROM commercial.recommendation r WHERE r.status = 'PENDING' AND r.escalation_required = true {and_r}"
+                        f"SELECT COUNT(*) FROM commercial.recommendation r WHERE r.status = 'PENDING' AND r.escalation_required = true {and_r}"  # nosec B608
                     ),
                     params,
                 ).scalar_one()
@@ -912,7 +915,7 @@ def summary(
             awaiting_manager = int(
                 conn.execute(
                     text(
-                        f"SELECT COUNT(*) FROM commercial.recommendation r WHERE r.status = 'PENDING' AND r.escalation_required = false {and_r}"
+                        f"SELECT COUNT(*) FROM commercial.recommendation r WHERE r.status = 'PENDING' AND r.escalation_required = false {and_r}"  # nosec B608
                     ),
                     params,
                 ).scalar_one()

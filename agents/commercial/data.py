@@ -370,6 +370,7 @@ def _resolve_transfer_plan_evidence(
         if location_scope != "NATIONAL":
             loc_filter = "AND destination_location_id = :loc"
             params["loc"] = location_scope
+        # loc_filter is a hardcoded literal or empty string; all parameters bound.
         latest_run = conn.execute(text(f"""
             SELECT recommendation_id, run_id, agent_version, sku, world_version, scenario_id,
                    source_location_id, destination_location_id, origin_date, action_type,
@@ -382,7 +383,7 @@ def _resolve_transfer_plan_evidence(
               {loc_filter}
             ORDER BY origin_date DESC, created_at DESC, run_id, recommendation_id
             LIMIT 1
-        """), params).mappings().first()
+        """), params).mappings().first()  # nosec B608
         if latest_run is None:
             return None, 0, None, None, None, [], {}, {}, None
         anchor_row = latest_run
@@ -399,6 +400,7 @@ def _resolve_transfer_plan_evidence(
         loc_filter = "AND destination_location_id = :loc"
         plan_params["loc"] = location_scope
 
+    # loc_filter is a hardcoded literal or empty string; all parameters bound.
     plan_rows = conn.execute(text(f"""
         SELECT recommendation_id, run_id, source_location_id, destination_location_id,
                origin_date, action_type, proposed_qty, case_pack_qty, status, impact
@@ -407,7 +409,7 @@ def _resolve_transfer_plan_evidence(
           AND origin_date <= :od AND status IN ('PENDING', 'APPROVED')
           {loc_filter}
         ORDER BY destination_location_id, source_location_id NULLS LAST, recommendation_id
-    """), plan_params).mappings().all()
+    """), plan_params).mappings().all()  # nosec B608
 
     if not plan_rows:
         return resolved_inv_id, 0, None, None, None, [], {}, {}, inventory_source
